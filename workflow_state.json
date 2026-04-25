@@ -1,0 +1,56 @@
+{
+  "app_name": "Inventory Rebalancing Command Center",
+  "agents": [
+    {
+      "agent_id": "69ec68b90e3264a9041bab11",
+      "name": "Recommendation Reasoning Agent",
+      "role": "Supply chain transfer reasoning specialist",
+      "model": "claude-sonnet-4-6",
+      "provider": "anthropic",
+      "temperature": 0.3,
+      "top_p": 1,
+      "response_schema_file": "response_schemas/recommendation_reasoning_agent_response.json"
+    },
+    {
+      "agent_id": "69ec68b90e3264a9041bab13",
+      "name": "Exception Analysis Agent",
+      "role": "Supply chain exception classifier and analyst",
+      "model": "claude-sonnet-4-6",
+      "provider": "anthropic",
+      "temperature": 0.2,
+      "top_p": 1,
+      "response_schema_file": "response_schemas/exception_analysis_agent_response.json"
+    }
+  ],
+  "database": {
+    "db_name": "app_a887a0ba04171c6e2cf9aaf4",
+    "collections": ["users", "runs", "recommendations", "exceptions"],
+    "schema": {
+      "users": {
+        "purpose": "User accounts and authentication",
+        "fields": ["email", "password_hash", "role", "created_at"],
+        "roles": ["admin", "planner"]
+      },
+      "runs": {
+        "purpose": "Metadata per rebalancing run",
+        "fields": ["user_id", "run_timestamp", "input_file_summary", "total_recommendations", "total_exceptions", "status"]
+      },
+      "recommendations": {
+        "purpose": "Stored transfer recommendations per run",
+        "fields": ["run_id", "sku", "source_node", "dest_node", "transfer_qty", "dispatch_date", "arrival_date", "priority_score", "reasoning", "status"]
+      },
+      "exceptions": {
+        "purpose": "Flagged exceptions per run",
+        "fields": ["run_id", "exception_type", "sku", "node", "description", "severity", "suggested_action"]
+      }
+    }
+  },
+  "workflow": {
+    "nodes": ["input_node", "recommendation_reasoning_agent", "exception_analysis_agent", "output_node"],
+    "edges": [
+      {"source": "input_node", "target": "recommendation_reasoning_agent"},
+      {"source": "recommendation_reasoning_agent", "target": "exception_analysis_agent"},
+      {"source": "exception_analysis_agent", "target": "output_node"}
+    ]
+  }
+}

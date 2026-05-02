@@ -1,312 +1,173 @@
 import { NextRequest, NextResponse } from 'next/server'
+import OpenAI from 'openai'
 import parseLLMJson from '@/lib/jsonParser'
 
-const LYZR_AGENT_BASE_URL = process.env.LYZR_AGENT_BASE_URL || 'https://agent-prod.studio.lyzr.ai'
-const LYZR_TASK_URL = `${LYZR_AGENT_BASE_URL}/v3/inference/chat/task`
-const LYZR_API_KEY = process.env.LYZR_API_KEY || ''
+const openai = new OpenAI({
+  apiKey: process.env.MOONSHOT_API_KEY || '',
+  baseURL: 'https://openrouter.ai/api/v1',
+  timeout: 60 * 1000,
+  defaultHeaders: {
+    'HTTP-Referer': process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3333',
+    'X-Title': 'Inventory Rebalancer',
+  },
+})
 
-// Types
-interface ArtifactFile {
-  file_url: string
-  name: string
-  format_type: string
-}
+const REASONING_SCHEMA = '{"recommendations":[{"rank":1,"sku":"SKU-A1001","reasoning":"4-paragraph data-backed explanation."}]}'
 
-interface ModuleOutputs {
-  artifact_files?: ArtifactFile[]
-  [key: string]: any
-}
+const REASONING_SYSTEM_PROMPT =
+  'You are a senior supply chain analyst writing data-backed business reasoning for inventory transfer recommendations.\n' +
+  '\n' +
+  'Your task: Analyze the provided recommendation data and generate a rich, quantitative reasoning that answers WHY this specific transfer was chosen.\n' +
+  '\n' +
+  'CRITICAL RULES:\n' +
+  '1. Respond ONLY with a valid JSON object. No markdown, no explanations, no text outside the JSON.\n' +
+  '2. Use this EXACT structure: ' + REASONING_SCHEMA + '\n' +
+  '3. Every recommendation in the input MUST have a matching entry in the output array (same rank and sku).\n' +
+  '4. The reasoning field MUST contain exactly 4 short paragraphs separated by double newlines (\\n\\n):\n' +
+  '   Paragraph 1 — SOURCE: State the source warehouse name, its current stock, forecast demand, and the calculated excess (stock minus forecast). Use actual numbers.\n' +
+  '   Paragraph 2 — DESTINATION: State the destination warehouse name, its current stock, forecast demand, projected DOH before transfer, and the implied shortfall. Use actual numbers.\n' +
+  '   Paragraph 3 — NETWORK: State the total source excess and total destination shortfall across ALL nodes for this SKU in the network. Clearly state whether total shortfall is greater than total excess or vice versa, and by approximately how much.\n' +
+  '   Paragraph 4 — TRADE-OFF: If multiple transfers exist for this SKU, explain which transfer was prioritized over the others and WHY. Reference specific warehouse names, lead time, or surplus size. If only one transfer exists, explain why this source was the only viable option.\n' +
+  '5. Use ONLY the numbers provided in the input. Never invent data.\n' +
+  '6. Each paragraph should be 1-3 sentences. Be factual, quantitative, and concise. Do NOT repeat numbers the user can already see on screen — instead EXPLAIN what those numbers mean in business terms.'
 
-interface NormalizedAgentResponse {
-  status: 'success' | 'error'
-  result: Record<string, any>
-  message?: string
-  metadata?: {
-    agent_name?: string
-    timestamp?: string
-    [key: string]: any
-  }
-}
+const EXCEPTION_SCHEMA = '{"exceptions":[{"exception_type":"high_risk_sku","severity":"critical","sku":"SKU-A1001","node":"N05","description":"Brief explanation.","suggested_action":"Recommended fix."}]}'
 
-function generateUUID(): string {
-  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) {
-    const r = (Math.random() * 16) | 0
-    const v = c === 'x' ? r : (r & 0x3) | 0x8
-    return v.toString(16)
-  })
-}
+const EXCEPTION_SYSTEM_PROMPT =
+  'You are a supply chain exception analyst.\n' +
+  '\n' +
+  'Your task: Analyze inventory transfer recommendations and identify edge cases, risks, and anomalies.\n' +
+  '\n' +
+  'CRITICAL RULES:\n' +
+  '1. Respond ONLY with a valid JSON object. No markdown, no explanations, no text outside the JSON.\n' +
+  '2. Use this EXACT structure: ' + EXCEPTION_SCHEMA + '\n' +
+  '3. Valid exception_type values: no_feasible_source, high_risk_sku, invalid_transfer, circular_risk.\n' +
+  '4. Valid severity values: critical, high, medium, low.\n' +
+  '5. If no exceptions are found, return {"exceptions": []}.'
 
-function normalizeResponse(parsed: any): NormalizedAgentResponse {
-  if (!parsed) {
+function normalizeResponse(parsed: any) {
+  if (parsed && typeof parsed === 'object' && parsed.success === false && parsed.data === null) {
     return {
-      status: 'error',
+      status: 'error' as const,
       result: {},
-      message: 'Empty response from agent',
+      message: parsed.error || 'Failed to parse agent response as JSON',
     }
+  }
+
+  if (!parsed) {
+    return { status: 'error' as const, result: {}, message: 'Empty response from agent' }
   }
 
   if (typeof parsed === 'string') {
-    return {
-      status: 'success',
-      result: { text: parsed },
-      message: parsed,
-    }
+    return { status: 'success' as const, result: { text: parsed }, message: parsed }
   }
 
   if (typeof parsed !== 'object') {
-    return {
-      status: 'success',
-      result: { value: parsed },
-      message: String(parsed),
-    }
+    return { status: 'success' as const, result: { value: parsed }, message: String(parsed) }
   }
 
   if ('status' in parsed && 'result' in parsed) {
     return {
-      status: parsed.status === 'error' ? 'error' : 'success',
+      status: parsed.status === 'error' ? ('error' as const) : ('success' as const),
       result: parsed.result || {},
       message: parsed.message,
       metadata: parsed.metadata,
     }
   }
 
-  if ('status' in parsed) {
-    const { status, message, metadata, ...rest } = parsed
+  if ('recommendations' in parsed || 'exceptions' in parsed) {
     return {
-      status: status === 'error' ? 'error' : 'success',
-      result: Object.keys(rest).length > 0 ? rest : {},
-      message,
-      metadata,
-    }
-  }
-
-  if ('result' in parsed) {
-    const r = parsed.result
-    const msg = parsed.message
-      ?? (typeof r === 'string' ? r : null)
-      ?? (r && typeof r === 'object'
-          ? (r.text ?? r.message ?? r.response ?? r.answer ?? r.summary ?? r.content)
-          : null)
-    return {
-      status: 'success',
-      result: typeof r === 'string' ? { text: r } : (r || {}),
-      message: typeof msg === 'string' ? msg : undefined,
-      metadata: parsed.metadata,
+      status: 'success' as const,
+      result: parsed,
+      message: parsed.message || 'Agent response received',
     }
   }
 
   if ('message' in parsed && typeof parsed.message === 'string') {
     return {
-      status: 'success',
+      status: 'success' as const,
       result: { text: parsed.message },
       message: parsed.message,
     }
   }
 
-  if ('response' in parsed) {
-    return normalizeResponse(parsed.response)
-  }
-
   return {
-    status: 'success',
+    status: 'success' as const,
     result: parsed,
     message: undefined,
     metadata: undefined,
   }
 }
 
-/**
- * POST /api/agent
- *
- * Two modes, both POST:
- *   1. Submit:  body has { message, agent_id, ... }  → submits task, returns { task_id }
- *   2. Poll:    body has { task_id }                  → polls Lyzr, returns status/result
- */
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json()
-
-    if (!LYZR_API_KEY) {
+    if (!process.env.MOONSHOT_API_KEY) {
       return NextResponse.json(
         {
           success: false,
-          response: { status: 'error', result: {}, message: 'LYZR_API_KEY not configured' },
-          error: 'LYZR_API_KEY not configured on server',
+          response: { status: 'error' as const, result: {}, message: 'MOONSHOT_API_KEY not configured' },
+          error: 'MOONSHOT_API_KEY not configured on server',
         },
         { status: 500 }
       )
     }
 
-    // ── Poll mode: body has task_id ──
-    if (body.task_id) {
-      return pollTask(body.task_id)
+    const body = await request.json()
+    const { message, agent_id, model } = body
+
+    if (!message) {
+      return NextResponse.json(
+        {
+          success: false,
+          response: { status: 'error' as const, result: {}, message: 'message is required' },
+          error: 'message is required',
+        },
+        { status: 400 }
+      )
     }
 
-    // ── Submit mode: body has message + agent_id ──
-    return submitTask(body)
-  } catch (error) {
-    const errorMsg = error instanceof Error ? error.message : 'Server error'
+    const systemPrompt = agent_id === 'exception-analysis' ? EXCEPTION_SYSTEM_PROMPT : REASONING_SYSTEM_PROMPT
+
+    const response = await openai.chat.completions.create({
+      model: model || 'anthropic/claude-3.5-haiku',
+      max_tokens: 2048,
+      temperature: 0.3,
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: message },
+      ],
+    })
+
+    const rawText = response.choices[0]?.message?.content || ''
+
+    console.log('[Agent API] Raw response length:', rawText.length)
+    console.log('[Agent API] Raw response preview:', rawText.substring(0, 500))
+
+    const parsed = parseLLMJson(rawText)
+    const normalized = normalizeResponse(parsed)
+
+    console.log('[Agent API] Parsed result keys:', Object.keys(normalized.result || {}))
+
+    return NextResponse.json({
+      success: true,
+      status: 'completed',
+      response: normalized,
+      timestamp: new Date().toISOString(),
+      raw_response: rawText,
+    })
+  } catch (error: any) {
+    const errorMsg = error?.message || 'Server error'
+    const errorStatus = error?.status || 500
+    const errorType = error?.type || 'unknown'
+    console.error('[Agent API Error]', { status: errorStatus, type: errorType, message: errorMsg, raw: error })
     return NextResponse.json(
       {
         success: false,
-        response: { status: 'error', result: {}, message: errorMsg },
+        response: { status: 'error' as const, result: {}, message: errorMsg },
         error: errorMsg,
+        details: `HTTP ${errorStatus} — ${errorType}`,
       },
       { status: 500 }
     )
   }
-}
-
-/**
- * Submit a new async task to Lyzr
- */
-async function submitTask(body: any) {
-  const { message, agent_id, user_id, session_id, assets } = body
-
-  if (!message || !agent_id) {
-    return NextResponse.json(
-      {
-        success: false,
-        response: { status: 'error', result: {}, message: 'message and agent_id are required' },
-        error: 'message and agent_id are required',
-      },
-      { status: 400 }
-    )
-  }
-
-  const finalUserId = user_id || process.env.LYZR_USER_ID || process.env.NEXT_LYZR_USER_ID || `user-${generateUUID()}`
-  const finalSessionId = session_id || `${agent_id}-${generateUUID().substring(0, 12)}`
-
-  const payload: Record<string, any> = {
-    message,
-    agent_id,
-    user_id: finalUserId,
-    session_id: finalSessionId,
-  }
-
-  if (assets && assets.length > 0) {
-    payload.assets = assets
-  }
-
-  const submitRes = await fetch(LYZR_TASK_URL, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-api-key': LYZR_API_KEY,
-    },
-    body: JSON.stringify(payload),
-  })
-
-  if (!submitRes.ok) {
-    const submitText = await submitRes.text()
-    let errorMsg = `Task submit failed with status ${submitRes.status}`
-    try {
-      const errorData = JSON.parse(submitText)
-      errorMsg = errorData?.detail || errorData?.error || errorData?.message || errorMsg
-    } catch {
-      try {
-        const errorData = parseLLMJson(submitText)
-        errorMsg = errorData?.error || errorData?.message || errorMsg
-      } catch {}
-    }
-    return NextResponse.json(
-      {
-        success: false,
-        response: { status: 'error', result: {}, message: errorMsg },
-        error: errorMsg,
-        raw_response: submitText,
-      },
-      { status: submitRes.status }
-    )
-  }
-
-  const { task_id } = await submitRes.json()
-
-  return NextResponse.json({
-    task_id,
-    agent_id,
-    user_id: finalUserId,
-    session_id: finalSessionId,
-  })
-}
-
-/**
- * Poll a task by ID — single request proxy with API key
- */
-async function pollTask(task_id: string) {
-  const pollRes = await fetch(`${LYZR_TASK_URL}/${task_id}`, {
-    headers: {
-      'accept': 'application/json',
-      'x-api-key': LYZR_API_KEY,
-    },
-  })
-
-  if (!pollRes.ok) {
-    const pollText = await pollRes.text()
-    const msg = pollRes.status === 404
-      ? 'Task expired or not found'
-      : `Poll failed with status ${pollRes.status}`
-    return NextResponse.json(
-      {
-        success: false,
-        status: 'failed',
-        error: msg,
-        raw_response: pollText,
-      },
-      { status: pollRes.status }
-    )
-  }
-
-  const task = await pollRes.json()
-
-  // Still processing
-  if (task.status === 'processing') {
-    return NextResponse.json({ status: 'processing' })
-  }
-
-  // Task failed
-  if (task.status === 'failed') {
-    return NextResponse.json(
-      {
-        success: false,
-        status: 'failed',
-        response: { status: 'error', result: {}, message: task.error || 'Agent task failed' },
-        error: task.error || 'Agent task failed',
-      },
-      { status: 500 }
-    )
-  }
-
-  // Task completed — envelope extraction + parseLLMJson + normalizeResponse
-  const rawText = JSON.stringify(task.response)
-  let moduleOutputs: ModuleOutputs | undefined
-  let agentResponseRaw: any = rawText
-
-  try {
-    const envelope = JSON.parse(rawText)
-    if (envelope && typeof envelope === 'object' && 'response' in envelope) {
-      moduleOutputs = envelope.module_outputs
-      agentResponseRaw = envelope.response
-    }
-  } catch {
-    // Not standard JSON envelope — parseLLMJson will handle it
-  }
-
-  const parsed = parseLLMJson(agentResponseRaw)
-
-  const toNormalize =
-    parsed && typeof parsed === 'object' && parsed.success === false && parsed.data === null
-      ? agentResponseRaw
-      : parsed
-
-  const normalized = normalizeResponse(toNormalize)
-
-  return NextResponse.json({
-    success: true,
-    status: 'completed',
-    response: normalized,
-    module_outputs: moduleOutputs,
-    timestamp: new Date().toISOString(),
-    raw_response: rawText,
-  })
 }

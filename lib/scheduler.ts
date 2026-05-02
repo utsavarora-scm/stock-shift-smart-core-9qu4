@@ -3,8 +3,7 @@
 /**
  * Scheduler Client Utility
  *
- * Client-side wrapper for managing Lyzr Schedules via the /api/scheduler proxy.
- * All API calls are proxied through the server so the API key never reaches the browser.
+ * Client-side wrapper for managing local cron schedules via /api/scheduler.
  */
 
 import { useState } from 'react'
@@ -16,7 +15,6 @@ import fetchWrapper from '@/lib/fetchWrapper'
 
 export interface Schedule {
   id: string
-  user_id: string
   agent_id: string
   message: string
   cron_expression: string
@@ -24,40 +22,26 @@ export interface Schedule {
   max_retries: number
   retry_delay: number
   is_active: boolean
+  is_running?: boolean
   created_at: string
-  updated_at: string
-  next_run_time: string | null
   last_run_at: string | null
-  last_run_success: boolean | null
+  next_run_at: string | null
 }
 
 export interface ExecutionLog {
   id: string
   schedule_id: string
-  agent_id: string
-  user_id: string
-  session_id: string
   executed_at: string
-  attempt: number
-  max_attempts: number
   success: boolean
-  payload_message: string
-  response_status: number
-  response_output: string
   error_message: string | null
 }
 
 export interface Webhook {
   id: string
   agent_id: string
-  user_id: string
   description: string
   webhook_url: string
   is_active: boolean
-  created_at: string
-  last_triggered_at: string | null
-  last_trigger_success: boolean | null
-  trigger_count: number
 }
 
 interface ApiResult<T = Record<string, unknown>> {
@@ -136,8 +120,7 @@ export async function getSchedule(scheduleId: string): Promise<{ success: boolea
     const res = await fetchWrapper(`/api/scheduler?${qs}`)
     const data = await res.json()
     if (!data.success) return { success: false, error: data.error }
-    const { success: _, error: __, details: ___, ...schedule } = data
-    return { success: true, schedule: schedule as unknown as Schedule }
+    return { success: true, schedule: data.schedule as Schedule }
   } catch (error) {
     return { success: false, error: error instanceof Error ? error.message : 'Network error' }
   }
@@ -237,8 +220,7 @@ export async function createSchedule(params: {
     })
     const data = await res.json()
     if (!data.success) return { success: false, error: data.error }
-    const { success: _, error: __, details: ___, ...schedule } = data
-    return { success: true, schedule: schedule as unknown as Schedule }
+    return { success: true, schedule: data.schedule as Schedule }
   } catch (error) {
     return { success: false, error: error instanceof Error ? error.message : 'Network error' }
   }

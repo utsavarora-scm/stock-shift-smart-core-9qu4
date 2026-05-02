@@ -26,6 +26,13 @@ const nextConfig = {
     unoptimized: true,
   },
 
+  // Serve uploaded files
+  async rewrites() {
+    return [
+      { source: '/uploads/:path*', destination: '/api/uploads/:path*' },
+    ]
+  },
+
   // Enable experimental features for faster dev
   experimental: {
     // Optimize package imports for faster builds

@@ -5,7 +5,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { LuClock, LuEye } from 'react-icons/lu'
+import { Clock, Eye } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 
 interface RunRecord {
@@ -31,7 +31,7 @@ export default function HistorySection({ runs, loading, onViewRun }: HistoryProp
       <Card className="border shadow-none rounded-sm">
         <CardHeader className="pb-2">
           <CardTitle className="text-sm font-semibold flex items-center gap-2">
-            <LuClock className="w-4 h-4" />Run History
+            <Clock className="w-4 h-4" />Run History
           </CardTitle>
         </CardHeader>
         <CardContent className="p-0">
@@ -73,7 +73,7 @@ export default function HistorySection({ runs, loading, onViewRun }: HistoryProp
                       </TableCell>
                       <TableCell className="text-right">
                         <Button size="sm" variant="ghost" className="h-6 text-xs rounded-sm" onClick={() => onViewRun(run._id)}>
-                          <LuEye className="w-3 h-3 mr-1" />View
+                          <Eye className="w-3 h-3 mr-1" />View
                         </Button>
                       </TableCell>
                     </TableRow>

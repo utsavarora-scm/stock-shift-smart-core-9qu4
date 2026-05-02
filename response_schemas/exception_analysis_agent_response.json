@@ -1,6 +1,6 @@
 {
   "agent_name": "Exception Analysis Agent",
-  "agent_id": "69ec68b90e3264a9041bab13",
+  "agent_id": "exception-analysis",
   "description": "Receives pre-filtered edge cases from computed recommendations and classifies each into one of four exception types (no_feasible_source, high_risk_sku, invalid_transfer, circular_risk) with severity level and a brief explanation and suggested action.",
   "agent_type": "json",
   "accessor": "result",

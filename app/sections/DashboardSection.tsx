@@ -5,7 +5,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Progress } from '@/components/ui/progress'
-import { LuLoader, LuUpload, LuFileText, LuCircleCheck, LuTriangleAlert, LuX, LuChartBar, LuClock, LuInbox, LuCircleAlert, LuDownload } from 'react-icons/lu'
+import { Loader2, Upload, FileText, CheckCircle2, AlertTriangle, X, BarChart3, Clock, Inbox, AlertCircle, Download } from 'lucide-react'
 
 interface RunSummary {
   lastRunDate: string
@@ -40,6 +40,7 @@ interface DashboardProps {
   setExceptions: (v: any[]) => void
   setCurrentRunId: (v: string | null) => void
   loadRuns: () => Promise<void>
+  model: string
 }
 
 const CSV_CONFIGS: Omit<CsvFile, 'file' | 'valid' | 'error'>[] = [
@@ -66,7 +67,8 @@ function parseCsv(text: string): { headers: string[]; rows: Record<string, strin
 export default function DashboardSection({
   runSummary, onGenerateComplete, activeAgentId, setActiveAgentId,
   genStep, setGenStep, generating, setGenerating, genError, setGenError,
-  genProgress, setGenProgress, setRecommendations, setExceptions, setCurrentRunId, loadRuns
+  genProgress, setGenProgress, setRecommendations, setExceptions, setCurrentRunId, loadRuns,
+  model
 }: DashboardProps) {
   const [csvFiles, setCsvFiles] = useState<CsvFile[]>(
     CSV_CONFIGS.map(c => ({ ...c, file: null, valid: null, error: '' }))
@@ -251,6 +253,8 @@ export default function DashboardSection({
         const arrival = new Date(dispatch)
         arrival.setDate(arrival.getDate() + bestLt)
 
+        const srcDemandKey = `${bestSource}__${sf.sku}`
+        const destDemandKey = `${sf.node_id}__${sf.sku}`
         recs.push({
           rank: 0, sku: sf.sku, source_node: bestSource, dest_node: sf.node_id,
           source_node_name: clusterMap[bestSource]?.node_name || bestSource,
@@ -260,6 +264,10 @@ export default function DashboardSection({
           dest_projected_doh_before: Math.round(destDohBefore * 10) / 10,
           dest_projected_doh_after: Math.round(destDohAfter * 10) / 10,
           source_doh_after_transfer: Math.round(srcDohAfter * 10) / 10,
+          source_current_stock: stockMap[srcDemandKey] ?? 0,
+          dest_current_stock: stockMap[destDemandKey] ?? 0,
+          source_forecast_qty: demandMap[srcDemandKey] ?? 0,
+          dest_forecast_qty: demandMap[destDemandKey] ?? 0,
           reasoning: '', status: 'pending',
         })
 
@@ -321,95 +329,28 @@ export default function DashboardSection({
       const recsData = await recsRes.json()
       const savedRecs = Array.isArray(recsData?.data) ? recsData.data : []
 
+      const SUGGESTED_ACTIONS: Record<string, string> = {
+        no_feasible_source: 'Trigger emergency procurement or inter-cluster transfer.',
+        high_risk_sku: 'Expedite transfer and consider air freight.',
+        circular_risk: 'Review transfer logic to eliminate circular dependency.',
+        invalid_transfer: 'Review source/destination assignment.',
+      }
+
       // Save exceptions to DB
       if (localExceptions.length > 0) {
         await fetch('/api/exceptions', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'include',
-          body: JSON.stringify(localExceptions.map(ex => ({ ...ex, run_id: runId, suggested_action: '' }))),
+          body: JSON.stringify(localExceptions.map(ex => ({ ...ex, run_id: runId, suggested_action: SUGGESTED_ACTIONS[ex.exception_type] || 'Review and resolve.' }))),
         })
       }
 
-      // Set state immediately so user can see results while reasoning generates
+      // Set state immediately so user can see results
       setCurrentRunId(runId)
       setRecommendations(savedRecs)
-      setExceptions(localExceptions.map((ex, i) => ({ ...ex, _id: `temp_${i}`, run_id: runId })))
+      setExceptions(localExceptions.map((ex, i) => ({ ...ex, _id: `temp_${i}`, run_id: runId, suggested_action: SUGGESTED_ACTIONS[ex.exception_type] || 'Review and resolve.' })))
       await loadRuns()
-
-      // *** Step 4: Call Agent for reasoning in BATCHES ***
-      setGenStep(4)
-      setGenProgress('Generating business reasoning (batch 1)...')
-      const { callAIAgent } = await import('@/lib/aiAgent')
-      const AGENT_1 = '69ec68b90e3264a9041bab11'
-      setActiveAgentId(AGENT_1)
-
-      const BATCH_SIZE = 10
-      const batches: any[][] = []
-      for (let i = 0; i < top50.length; i += BATCH_SIZE) {
-        batches.push(top50.slice(i, i + BATCH_SIZE))
-      }
-
-      let updatedRecs = [...savedRecs]
-      let reasoningErrors = 0
-
-      for (let bIdx = 0; bIdx < batches.length; bIdx++) {
-        const batch = batches[bIdx]
-        setGenProgress(`Generating business reasoning (batch ${bIdx + 1}/${batches.length})...`)
-
-        try {
-          const agentPayload = JSON.stringify(batch.map(r => ({
-            rank: r.rank, sku: r.sku, source_node: r.source_node, dest_node: r.dest_node,
-            source_node_name: r.source_node_name, dest_node_name: r.dest_node_name,
-            transfer_qty: r.transfer_qty, priority_score: r.priority_score,
-            dest_projected_doh_before: r.dest_projected_doh_before,
-            dest_projected_doh_after: r.dest_projected_doh_after,
-            source_doh_after_transfer: r.source_doh_after_transfer,
-          })))
-
-          const agentResult = await callAIAgent(
-            `Generate business reasoning for each of these ${batch.length} inventory transfer recommendations. For each, provide a concise 2-3 sentence reasoning explaining why this transfer is needed and its expected impact:\n${agentPayload}`,
-            AGENT_1
-          )
-
-          if (agentResult?.success) {
-            const agentRecs = agentResult?.response?.result?.recommendations
-            if (Array.isArray(agentRecs)) {
-              // Update reasoning in DB for each recommendation
-              for (const ar of agentRecs) {
-                const matchIdx = updatedRecs.findIndex(r => r.rank === ar?.rank || r.sku === ar?.sku)
-                if (matchIdx !== -1 && ar?.reasoning) {
-                  updatedRecs[matchIdx] = { ...updatedRecs[matchIdx], reasoning: ar.reasoning }
-                  // Update in DB
-                  const recId = updatedRecs[matchIdx]._id
-                  if (recId) {
-                    fetch('/api/recommendations', {
-                      method: 'PUT',
-                      headers: { 'Content-Type': 'application/json' },
-                      credentials: 'include',
-                      body: JSON.stringify({ id: recId, reasoning: ar.reasoning }),
-                    }).catch(() => {}) // fire and forget for speed
-                  }
-                }
-              }
-              // Update state after each batch so user sees progress
-              setRecommendations([...updatedRecs])
-            }
-          } else {
-            reasoningErrors++
-          }
-        } catch {
-          reasoningErrors++
-        }
-      }
-
-      setActiveAgentId(null)
-
-      if (reasoningErrors > 0 && reasoningErrors === batches.length) {
-        setGenError(`Reasoning generation failed for all batches. Recommendations were saved without reasoning.`)
-      } else if (reasoningErrors > 0) {
-        setGenError(`Reasoning generation failed for ${reasoningErrors}/${batches.length} batches. Some recommendations may lack reasoning.`)
-      }
 
       setGenStep(5)
       setGenProgress('')
@@ -437,25 +378,25 @@ export default function DashboardSection({
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         <Card className="border shadow-none rounded-sm">
           <CardContent className="p-4">
-            <div className="flex items-center gap-2 text-muted-foreground text-xs mb-1"><LuClock className="w-3.5 h-3.5" />Last Run</div>
+            <div className="flex items-center gap-2 text-muted-foreground text-xs mb-1"><Clock className="w-3.5 h-3.5" />Last Run</div>
             <p className="text-lg font-semibold">{runSummary.lastRunDate || 'Never'}</p>
           </CardContent>
         </Card>
         <Card className="border shadow-none rounded-sm">
           <CardContent className="p-4">
-            <div className="flex items-center gap-2 text-muted-foreground text-xs mb-1"><LuInbox className="w-3.5 h-3.5" />Recommendations</div>
+            <div className="flex items-center gap-2 text-muted-foreground text-xs mb-1"><Inbox className="w-3.5 h-3.5" />Recommendations</div>
             <p className="text-lg font-semibold">{runSummary.recsGenerated}</p>
           </CardContent>
         </Card>
         <Card className="border shadow-none rounded-sm">
           <CardContent className="p-4">
-            <div className="flex items-center gap-2 text-muted-foreground text-xs mb-1"><LuCircleAlert className="w-3.5 h-3.5" />Exceptions</div>
+            <div className="flex items-center gap-2 text-muted-foreground text-xs mb-1"><AlertCircle className="w-3.5 h-3.5" />Exceptions</div>
             <p className="text-lg font-semibold">{runSummary.exceptionsFlagged}</p>
           </CardContent>
         </Card>
         <Card className="border shadow-none rounded-sm">
           <CardContent className="p-4">
-            <div className="flex items-center gap-2 text-muted-foreground text-xs mb-1"><LuChartBar className="w-3.5 h-3.5" />Runs This Week</div>
+            <div className="flex items-center gap-2 text-muted-foreground text-xs mb-1"><BarChart3 className="w-3.5 h-3.5" />Runs This Week</div>
             <p className="text-lg font-semibold">{runSummary.runsThisWeek}</p>
           </CardContent>
         </Card>
@@ -465,7 +406,7 @@ export default function DashboardSection({
         <CardHeader className="pb-2 flex flex-row items-center justify-between">
           <CardTitle className="text-sm font-semibold">Upload CSV Files</CardTitle>
           <a href="#" onClick={(e) => { e.preventDefault(); const files = ['cluster_definition','inventory_snapshot','holding_norms','demand_forecast','lead_times']; files.forEach(f => { const a = document.createElement('a'); a.href = `/samples/${f}.csv`; a.download = `${f}.csv`; a.click() }) }} className="flex items-center gap-1.5 text-xs text-primary hover:underline cursor-pointer">
-            <LuDownload className="w-3.5 h-3.5" />Download Samples
+            <Download className="w-3.5 h-3.5" />Download Samples
           </a>
         </CardHeader>
         <CardContent>
@@ -486,7 +427,7 @@ export default function DashboardSection({
 
       <div className="flex items-center gap-4">
         <Button onClick={handleGenerate} disabled={!allValid || generating} className="rounded-sm">
-          {generating ? <><LuLoader className="w-4 h-4 animate-spin mr-2" />Generating...</> : 'Generate Recommendations'}
+          {generating ? <><Loader2 className="w-4 h-4 animate-spin mr-2" />Generating...</> : 'Generate Recommendations'}
         </Button>
         {activeAgentId && <Badge variant="outline" className="text-xs animate-pulse">Agent processing...</Badge>}
       </div>
@@ -496,7 +437,7 @@ export default function DashboardSection({
           <CardContent className="p-4 space-y-3">
             {steps.map((label, i) => (
               <div key={i} className="flex items-center gap-3 text-sm">
-                {genStep > i + 1 ? <LuCircleCheck className="w-4 h-4 text-green-600 flex-shrink-0" /> : genStep === i + 1 ? <LuLoader className="w-4 h-4 animate-spin text-primary flex-shrink-0" /> : <div className="w-4 h-4 rounded-full border border-muted-foreground/30 flex-shrink-0" />}
+                {genStep > i + 1 ? <CheckCircle2 className="w-4 h-4 text-green-600 flex-shrink-0" /> : genStep === i + 1 ? <Loader2 className="w-4 h-4 animate-spin text-primary flex-shrink-0" /> : <div className="w-4 h-4 rounded-full border border-muted-foreground/30 flex-shrink-0" />}
                 <span className={genStep > i + 1 ? 'text-muted-foreground' : genStep === i + 1 ? 'font-medium' : 'text-muted-foreground/50'}>{label}</span>
               </div>
             ))}
@@ -539,19 +480,19 @@ function DropZone({ config, onDrop, onRemove }: { config: CsvFile; onDrop: (f: F
     >
       {config.file ? (
         <div className="flex items-center justify-center gap-2">
-          <LuFileText className="w-4 h-4 text-green-600" />
+          <FileText className="w-4 h-4 text-green-600" />
           <span className="text-xs font-medium truncate max-w-[120px]">{config.file.name}</span>
-          <button onClick={(e) => { e.stopPropagation(); onRemove() }} className="text-muted-foreground hover:text-foreground"><LuX className="w-3 h-3" /></button>
+          <button onClick={(e) => { e.stopPropagation(); onRemove() }} className="text-muted-foreground hover:text-foreground"><X className="w-3 h-3" /></button>
         </div>
       ) : (
         <div className="space-y-1">
-          <LuUpload className="w-5 h-5 mx-auto text-muted-foreground" />
+          <Upload className="w-5 h-5 mx-auto text-muted-foreground" />
           <p className="text-xs font-medium">{config.label}</p>
           <p className="text-[10px] text-muted-foreground">Drop CSV or click to browse</p>
         </div>
       )}
       {config.valid === false && config.error && <p className="text-[10px] text-destructive mt-1">{config.error}</p>}
-      {config.valid === true && <div className="flex items-center justify-center gap-1 mt-1"><LuCircleCheck className="w-3 h-3 text-green-600" /><span className="text-[10px] text-green-600">Valid</span></div>}
+      {config.valid === true && <div className="flex items-center justify-center gap-1 mt-1"><CheckCircle2 className="w-3 h-3 text-green-600" /><span className="text-[10px] text-green-600">Valid</span></div>}
     </div>
   )
 }

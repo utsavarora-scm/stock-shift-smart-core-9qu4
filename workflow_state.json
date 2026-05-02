@@ -2,20 +2,20 @@
   "app_name": "Inventory Rebalancing Command Center",
   "agents": [
     {
-      "agent_id": "69ec68b90e3264a9041bab11",
+      "agent_id": "recommendation-reasoning",
       "name": "Recommendation Reasoning Agent",
       "role": "Supply chain transfer reasoning specialist",
-      "model": "claude-sonnet-4-6",
+      "model": "claude-sonnet-4-20250514",
       "provider": "anthropic",
       "temperature": 0.3,
       "top_p": 1,
       "response_schema_file": "response_schemas/recommendation_reasoning_agent_response.json"
     },
     {
-      "agent_id": "69ec68b90e3264a9041bab13",
+      "agent_id": "exception-analysis",
       "name": "Exception Analysis Agent",
       "role": "Supply chain exception classifier and analyst",
-      "model": "claude-sonnet-4-6",
+      "model": "claude-sonnet-4-20250514",
       "provider": "anthropic",
       "temperature": 0.2,
       "top_p": 1,
@@ -23,17 +23,12 @@
     }
   ],
   "database": {
-    "db_name": "app_a887a0ba04171c6e2cf9aaf4",
-    "collections": ["users", "runs", "recommendations", "exceptions"],
+    "db_name": "inventory_rebalancer",
+    "collections": ["runs", "recommendations", "exceptions", "schedules"],
     "schema": {
-      "users": {
-        "purpose": "User accounts and authentication",
-        "fields": ["email", "password_hash", "role", "created_at"],
-        "roles": ["admin", "planner"]
-      },
       "runs": {
         "purpose": "Metadata per rebalancing run",
-        "fields": ["user_id", "run_timestamp", "input_file_summary", "total_recommendations", "total_exceptions", "status"]
+        "fields": ["run_timestamp", "input_file_summary", "total_recommendations", "total_exceptions", "status"]
       },
       "recommendations": {
         "purpose": "Stored transfer recommendations per run",
@@ -42,6 +37,10 @@
       "exceptions": {
         "purpose": "Flagged exceptions per run",
         "fields": ["run_id", "exception_type", "sku", "node", "description", "severity", "suggested_action"]
+      },
+      "schedules": {
+        "purpose": "Cron schedules for automated agent runs",
+        "fields": ["agent_id", "message", "cron_expression", "timezone", "is_active", "max_retries", "retry_delay", "last_run_at", "next_run_at"]
       }
     }
   },

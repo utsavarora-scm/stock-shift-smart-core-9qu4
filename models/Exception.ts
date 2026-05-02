@@ -1,19 +1,22 @@
-import { initDB, createModel } from 'lyzr-architect';
+import mongoose from 'mongoose'
+import { connectDB } from '@/lib/db'
 
-let _model: any = null;
+let _model: any = null
+
+const ExceptionSchema = new mongoose.Schema({
+  run_id: { type: String, required: true },
+  exception_type: { type: String, default: '' },
+  sku: { type: String, default: '' },
+  node: { type: String, default: '' },
+  description: { type: String, default: '' },
+  severity: { type: String, default: '' },
+  suggested_action: { type: String, default: '' },
+})
 
 export default async function getExceptionModel() {
   if (!_model) {
-    await initDB();
-    _model = createModel('Exception', {
-      run_id: { type: 'String', required: true },
-      exception_type: { type: 'String', default: '' },
-      sku: { type: 'String', default: '' },
-      node: { type: 'String', default: '' },
-      description: { type: 'String', default: '' },
-      severity: { type: 'String', default: '' },
-      suggested_action: { type: 'String', default: '' },
-    });
+    await connectDB()
+    _model = mongoose.models.Exception || mongoose.model('Exception', ExceptionSchema)
   }
-  return _model;
+  return _model
 }

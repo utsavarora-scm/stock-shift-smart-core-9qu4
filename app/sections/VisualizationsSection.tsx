@@ -4,7 +4,7 @@ import React, { useState, useMemo, useEffect, useRef } from 'react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { LuNetwork, LuGrid3X3, LuTrendingDown, LuInfo, LuArrowRightLeft, LuTriangleAlert, LuBox } from 'react-icons/lu'
+import { Network, LayoutGrid, TrendingDown, Info, ArrowLeftRight, AlertTriangle, Package } from 'lucide-react'
 import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, ReferenceLine
 } from 'recharts'
@@ -143,7 +143,7 @@ function DOHBurnProjection({ recommendations }: { recommendations: Recommendatio
     <div>
       <div className="flex items-center justify-between mb-4">
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          <LuInfo className="w-3.5 h-3.5" />
+          <Info className="w-3.5 h-3.5" />
           <span>Dashed = without transfer, Solid = with recommended transfer</span>
         </div>
         <Select value={selectedSku} onValueChange={setSelectedSku}>
@@ -325,7 +325,7 @@ function SKUHealthHeatmap({ recommendations }: { recommendations: Recommendation
   return (
     <div className="relative">
       <div className="flex items-center gap-2 text-xs text-muted-foreground mb-3">
-        <LuInfo className="w-3.5 h-3.5" />
+        <Info className="w-3.5 h-3.5" />
         <span>Color = projected DOH relative to {normDoh}d norm. Hover for details. Sorted by severity.</span>
       </div>
 
@@ -573,10 +573,10 @@ function NetworkFlowMap({ recommendations, exceptions }: VisualizationsProps) {
         {/* Summary pills placeholder */}
         <div className="flex items-center gap-3 mb-4 flex-wrap">
           {[
-            { icon: LuArrowRightLeft, label: 'Transfers', value: '-' },
-            { icon: LuTriangleAlert, label: 'SKUs in Shortfall', value: '-' },
-            { icon: LuNetwork, label: 'Nodes Affected', value: '-' },
-            { icon: LuBox, label: 'Units at Risk', value: '-' },
+            { icon: ArrowLeftRight, label: 'Transfers', value: '-' },
+            { icon: AlertTriangle, label: 'SKUs in Shortfall', value: '-' },
+            { icon: Network, label: 'Nodes Affected', value: '-' },
+            { icon: Package, label: 'Units at Risk', value: '-' },
           ].map((pill, i) => (
             <div key={i} className="flex items-center gap-2 bg-muted/40 border border-border rounded-md px-3 py-1.5">
               <pill.icon className="w-3.5 h-3.5 text-muted-foreground/50" />
@@ -611,10 +611,10 @@ function NetworkFlowMap({ recommendations, exceptions }: VisualizationsProps) {
       {/* Summary metric pills */}
       <div className="flex items-center gap-3 mb-4 flex-wrap">
         {[
-          { icon: LuArrowRightLeft, label: 'Transfers', value: metrics.totalTransfers, color: 'text-blue-600' },
-          { icon: LuTriangleAlert, label: 'SKUs in Shortfall', value: metrics.skusInShortfall, color: 'text-red-500' },
-          { icon: LuNetwork, label: 'Nodes Affected', value: metrics.nodesAffected, color: 'text-amber-500' },
-          { icon: LuBox, label: 'Units at Risk', value: metrics.unitsAtRisk.toLocaleString(), color: 'text-orange-500' },
+          { icon: ArrowLeftRight, label: 'Transfers', value: metrics.totalTransfers, color: 'text-blue-600' },
+          { icon: AlertTriangle, label: 'SKUs in Shortfall', value: metrics.skusInShortfall, color: 'text-red-500' },
+          { icon: Network, label: 'Nodes Affected', value: metrics.nodesAffected, color: 'text-amber-500' },
+          { icon: Package, label: 'Units at Risk', value: metrics.unitsAtRisk.toLocaleString(), color: 'text-orange-500' },
         ].map((pill, i) => (
           <div key={i} className="flex items-center gap-2 bg-card border border-border rounded-md px-3 py-1.5 shadow-sm">
             <pill.icon className={`w-3.5 h-3.5 ${pill.color}`} />
@@ -881,7 +881,7 @@ export default function VisualizationsSection({ recommendations, exceptions }: V
       <Card className="border shadow-none rounded-sm">
         <CardHeader className="pb-2">
           <CardTitle className="text-sm font-semibold flex items-center gap-2">
-            <LuTrendingDown className="w-4 h-4 text-primary" />
+            <TrendingDown className="w-4 h-4 text-primary" />
             DOH Burn Projection
           </CardTitle>
         </CardHeader>
@@ -894,7 +894,7 @@ export default function VisualizationsSection({ recommendations, exceptions }: V
       <Card className="border shadow-none rounded-sm">
         <CardHeader className="pb-2">
           <CardTitle className="text-sm font-semibold flex items-center gap-2">
-            <LuGrid3X3 className="w-4 h-4 text-primary" />
+            <LayoutGrid className="w-4 h-4 text-primary" />
             SKU Health Heatmap
           </CardTitle>
         </CardHeader>
@@ -907,7 +907,7 @@ export default function VisualizationsSection({ recommendations, exceptions }: V
       <Card className="border shadow-none rounded-sm">
         <CardHeader className="pb-2">
           <CardTitle className="text-sm font-semibold flex items-center gap-2">
-            <LuNetwork className="w-4 h-4 text-primary" />
+            <Network className="w-4 h-4 text-primary" />
             Network Flow Map
           </CardTitle>
         </CardHeader>

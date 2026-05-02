@@ -1,25 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { writeFile } from 'fs/promises'
+import { existsSync, mkdirSync } from 'fs'
+import path from 'path'
 
-const LYZR_UPLOAD_URL = `${process.env.LYZR_AGENT_BASE_URL || 'https://agent-prod.studio.lyzr.ai'}/v3/assets/upload`
-const LYZR_API_KEY = process.env.LYZR_API_KEY || ''
+const UPLOAD_DIR = process.env.UPLOAD_DIR || './uploads'
 
 export async function POST(request: NextRequest) {
   try {
-    if (!LYZR_API_KEY) {
-      return NextResponse.json(
-        {
-          success: false,
-          asset_ids: [],
-          files: [],
-          total_files: 0,
-          successful_uploads: 0,
-          failed_uploads: 0,
-          message: 'LYZR_API_KEY not configured',
-          timestamp: new Date().toISOString(),
-          error: 'LYZR_API_KEY not configured on server',
-        },
-        { status: 500 }
-      )
+    if (!existsSync(UPLOAD_DIR)) {
+      mkdirSync(UPLOAD_DIR, { recursive: true })
     }
 
     const formData = await request.formData()
@@ -30,6 +19,7 @@ export async function POST(request: NextRequest) {
         {
           success: false,
           asset_ids: [],
+          file_paths: [],
           files: [],
           total_files: 0,
           successful_uploads: 0,
@@ -42,72 +32,53 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    // Forward the request to Lyzr API
-    const uploadFormData = new FormData()
+    const uploadedFiles: { file_name: string; file_path: string; success: boolean; error?: string }[] = []
+    const filePaths: string[] = []
+
     for (const file of files) {
-      if (file instanceof File) {
-        uploadFormData.append('files', file, file.name)
+      if (!(file instanceof File)) continue
+
+      try {
+        const timestamp = Date.now()
+        const safeName = file.name.replace(/[^a-zA-Z0-9.-]/g, '_')
+        const filename = `${timestamp}-${safeName}`
+        const filepath = path.join(UPLOAD_DIR, filename)
+
+        const bytes = await file.arrayBuffer()
+        await writeFile(filepath, Buffer.from(bytes))
+
+        const publicPath = `/uploads/${filename}`
+        uploadedFiles.push({ file_name: file.name, file_path: publicPath, success: true })
+        filePaths.push(publicPath)
+      } catch (err: any) {
+        uploadedFiles.push({
+          file_name: file instanceof File ? file.name : 'unknown',
+          file_path: '',
+          success: false,
+          error: err.message,
+        })
       }
     }
 
-    const response = await fetch(LYZR_UPLOAD_URL, {
-      method: 'POST',
-      headers: {
-        'x-api-key': LYZR_API_KEY,
-      },
-      body: uploadFormData,
+    const successful = uploadedFiles.filter((f) => f.success).length
+
+    return NextResponse.json({
+      success: true,
+      asset_ids: filePaths,
+      file_paths: filePaths,
+      files: uploadedFiles,
+      total_files: files.length,
+      successful_uploads: successful,
+      failed_uploads: files.length - successful,
+      message: `Successfully uploaded ${successful} file(s)`,
+      timestamp: new Date().toISOString(),
     })
-
-    if (response.ok) {
-      const data = await response.json()
-
-      const uploadedFiles = (data.results || []).map((r: any) => ({
-        asset_id: r.asset_id || '',
-        file_name: r.file_name || '',
-        success: r.success ?? true,
-        error: r.error,
-      }))
-
-      const assetIds = uploadedFiles
-        .filter((f: any) => f.success && f.asset_id)
-        .map((f: any) => f.asset_id)
-
-      return NextResponse.json({
-        success: true,
-        asset_ids: assetIds,
-        files: uploadedFiles,
-        total_files: data.total_files || files.length,
-        successful_uploads: data.successful_uploads || assetIds.length,
-        failed_uploads: data.failed_uploads || 0,
-        message: `Successfully uploaded ${assetIds.length} file(s)`,
-        timestamp: new Date().toISOString(),
-      })
-    } else {
-      const errorText = await response.text()
-      console.error('Upload API error:', response.status, errorText)
-
-      return NextResponse.json(
-        {
-          success: false,
-          asset_ids: [],
-          files: [],
-          total_files: files.length,
-          successful_uploads: 0,
-          failed_uploads: files.length,
-          message: `Upload failed with status ${response.status}`,
-          timestamp: new Date().toISOString(),
-          error: errorText,
-        },
-        { status: response.status }
-      )
-    }
   } catch (error) {
-    console.error('File upload error:', error)
-
     return NextResponse.json(
       {
         success: false,
         asset_ids: [],
+        file_paths: [],
         files: [],
         total_files: 0,
         successful_uploads: 0,

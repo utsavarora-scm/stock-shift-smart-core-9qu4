@@ -42,8 +42,6 @@ interface UseAgentOptions {
 interface AgentCallOptions {
   message: string
   agentId?: string
-  userId?: string
-  sessionId?: string
 }
 
 interface UseAgentResult {
@@ -81,7 +79,7 @@ const createErrorDetails = (
   type,
   message,
   raw_response,
-  endpoint: `${process.env.NEXT_PUBLIC_LYZR_AGENT_BASE_URL || 'https://agent-prod.studio.lyzr.ai'}/v3/inference/chat`,
+  endpoint: '/api/agent',
   timestamp: new Date().toISOString(),
   userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : 'unknown',
   url: typeof window !== 'undefined' ? window.location.href : 'unknown',
@@ -124,7 +122,7 @@ export const useAgent = (options: UseAgentOptions = {}) => {
   const [lastResult, setLastResult] = useState<AIAgentResponse | null>(null)
 
   const callAgent = useCallback(async (callOptions: AgentCallOptions): Promise<UseAgentResult> => {
-    const { message, agentId, userId, sessionId } = callOptions
+    const { message, agentId } = callOptions
     const finalAgentId = agentId || options.agentId || process.env.NEXT_PUBLIC_AGENT_ID
 
     if (!finalAgentId) {
@@ -142,10 +140,7 @@ export const useAgent = (options: UseAgentOptions = {}) => {
 
     try {
       // Use the centralized callAIAgent which handles normalization
-      const result = await callAIAgent(message, finalAgentId, {
-        user_id: userId,
-        session_id: sessionId,
-      })
+      const result = await callAIAgent(message, finalAgentId)
 
       setLastResult(result)
       setResponse(result.response)
@@ -265,14 +260,10 @@ export const useAgent = (options: UseAgentOptions = {}) => {
  */
 export const callAgentAPI = async (
   message: string,
-  agentId: string,
-  options?: { userId?: string; sessionId?: string }
+  agentId: string
 ): Promise<UseAgentResult> => {
   try {
-    const result = await callAIAgent(message, agentId, {
-      user_id: options?.userId,
-      session_id: options?.sessionId,
-    })
+    const result = await callAIAgent(message, agentId)
 
     if (!result.success || result.response.status === 'error') {
       const errorDetails = createErrorDetails(

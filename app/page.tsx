@@ -1,7 +1,7 @@
 'use client'
 
 import React, { useState, useEffect, useCallback } from 'react'
-import { AuthProvider, ProtectedRoute, LoginForm, RegisterForm, UserMenu } from 'lyzr-architect/client'
+// Auth removed for v1 - app is open access
 import { callAIAgent } from '@/lib/aiAgent'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -10,14 +10,16 @@ import { Label } from '@/components/ui/label'
 import { Separator } from '@/components/ui/separator'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Card, CardContent } from '@/components/ui/card'
-import { LuLayoutDashboard, LuList, LuHistory, LuChevronLeft, LuChevronRight, LuChartNoAxesCombined } from 'react-icons/lu'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { LayoutDashboard, List, History, ChevronLeft, ChevronRight, BarChart3, Table } from 'lucide-react'
 import DashboardSection from './sections/DashboardSection'
 import RecommendationsSection from './sections/RecommendationsSection'
 import HistorySection from './sections/HistorySection'
 import VisualizationsSection from './sections/VisualizationsSection'
+import PivotBuilderSection from './sections/PivotBuilderSection'
 
-const AGENT_1_ID = '69ec68b90e3264a9041bab11'
-const AGENT_2_ID = '69ec68b90e3264a9041bab13'
+const AGENT_1_ID = 'recommendation-reasoning'
+const AGENT_2_ID = 'exception-analysis'
 
 const THEME_VARS: React.CSSProperties & Record<string, string> = {
   '--background': '220 15% 97%',
@@ -65,30 +67,14 @@ class ErrorBoundary extends React.Component<
   }
 }
 
-function AuthScreen() {
-  const [mode, setMode] = useState<'login' | 'register'>('login')
-  return (
-    <div style={THEME_VARS} className="min-h-screen flex items-center justify-center bg-background">
-      <Card className="w-full max-w-sm border shadow-none rounded-sm">
-        <CardContent className="p-6">
-          <h2 className="text-lg font-semibold mb-1 text-center">Inventory Rebalancer</h2>
-          <p className="text-xs text-muted-foreground text-center mb-4">{mode === 'login' ? 'Sign in to continue' : 'Create your account'}</p>
-          {mode === 'login' ? (
-            <LoginForm onSwitchToRegister={() => setMode('register')} />
-          ) : (
-            <RegisterForm onSwitchToLogin={() => setMode('login')} />
-          )}
-        </CardContent>
-      </Card>
-    </div>
-  )
-}
+// Auth removed for v1 - no login screen needed
 
 const NAV_ITEMS = [
-  { id: 'dashboard', label: 'Dashboard', icon: LuLayoutDashboard },
-  { id: 'recommendations', label: 'Recommendations', icon: LuList },
-  { id: 'visualizations', label: 'Visualizations', icon: LuChartNoAxesCombined },
-  { id: 'history', label: 'History', icon: LuHistory },
+  { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+  { id: 'recommendations', label: 'Recommendations', icon: List },
+  { id: 'visualizations', label: 'Visualizations', icon: BarChart3 },
+  { id: 'pivot', label: 'Pivot Builder', icon: Table },
+  { id: 'history', label: 'History', icon: History },
 ]
 
 const AGENTS = [
@@ -113,6 +99,7 @@ export default function Page() {
   const [generating, setGenerating] = useState(false)
   const [genError, setGenError] = useState('')
   const [genProgress, setGenProgress] = useState('')
+  const [model, setModel] = useState('anthropic/claude-3.5-haiku')
 
   const loadRuns = useCallback(async () => {
     setRunsLoading(true)
@@ -153,9 +140,9 @@ export default function Page() {
         { _id: 'sample2', run_timestamp: '2026-04-24T08:15:00Z', input_file_summary: 'Weekly rebalancing run', total_recommendations: 15, total_exceptions: 2, status: 'completed' },
       ])
       setRecommendations([
-        { _id: 'sr1', run_id: 'sample1', rank: 1, sku: 'SKU-A1001', source_node: 'N01', dest_node: 'N05', source_node_name: 'Mumbai DC', dest_node_name: 'Pune Store', transfer_qty: 250, dispatch_date: '2026-04-26', arrival_date: '2026-04-28', priority_score: 87, reasoning: 'Pune Store projected to run out in 0.8 days. Mumbai DC has surplus of 1,200 units with 18.5 DOH remaining post-transfer. Shortest lead time route at 2 days.', status: 'pending', dest_projected_doh_before: 0.8, dest_projected_doh_after: 8.2, source_doh_after_transfer: 18.5 },
-        { _id: 'sr2', run_id: 'sample1', rank: 2, sku: 'SKU-B2050', source_node: 'N02', dest_node: 'N08', source_node_name: 'Delhi DC', dest_node_name: 'Noida Hub', transfer_qty: 180, dispatch_date: '2026-04-26', arrival_date: '2026-04-27', priority_score: 79, reasoning: 'Noida Hub demand velocity is highest in cluster. Delhi DC can fulfill without dropping below norm.', status: 'approved', dest_projected_doh_before: 1.5, dest_projected_doh_after: 6.8, source_doh_after_transfer: 14.2 },
-        { _id: 'sr3', run_id: 'sample1', rank: 3, sku: 'SKU-C3022', source_node: 'N03', dest_node: 'N12', source_node_name: 'Bangalore DC', dest_node_name: 'Mysore Store', transfer_qty: 100, dispatch_date: '2026-04-27', arrival_date: '2026-04-29', priority_score: 65, reasoning: 'Moderate shortfall at Mysore Store. Bangalore DC is the only source in cluster with available surplus.', status: 'pending', dest_projected_doh_before: 2.1, dest_projected_doh_after: 5.4, source_doh_after_transfer: 11.0 },
+        { _id: 'sr1', run_id: 'sample1', rank: 1, sku: 'SKU-A1001', source_node: 'N01', dest_node: 'N05', source_node_name: 'Mumbai DC', dest_node_name: 'Pune Store', transfer_qty: 250, dispatch_date: '2026-04-26', arrival_date: '2026-04-28', priority_score: 87, reasoning: 'Pune Store projected to run out in 0.8 days. Mumbai DC has surplus of 1,200 units with 18.5 DOH remaining post-transfer. Shortest lead time route at 2 days.', status: 'pending', dest_projected_doh_before: 0.8, dest_projected_doh_after: 8.2, source_doh_after_transfer: 18.5, source_current_stock: 1200, dest_current_stock: 45, source_forecast_qty: 320, dest_forecast_qty: 520 },
+        { _id: 'sr2', run_id: 'sample1', rank: 2, sku: 'SKU-B2050', source_node: 'N02', dest_node: 'N08', source_node_name: 'Delhi DC', dest_node_name: 'Noida Hub', transfer_qty: 180, dispatch_date: '2026-04-26', arrival_date: '2026-04-27', priority_score: 79, reasoning: 'Noida Hub demand velocity is highest in cluster. Delhi DC can fulfill without dropping below norm.', status: 'approved', dest_projected_doh_before: 1.5, dest_projected_doh_after: 6.8, source_doh_after_transfer: 14.2, source_current_stock: 890, dest_current_stock: 120, source_forecast_qty: 210, dest_forecast_qty: 380 },
+        { _id: 'sr3', run_id: 'sample1', rank: 3, sku: 'SKU-C3022', source_node: 'N03', dest_node: 'N12', source_node_name: 'Bangalore DC', dest_node_name: 'Mysore Store', transfer_qty: 100, dispatch_date: '2026-04-27', arrival_date: '2026-04-29', priority_score: 65, reasoning: 'Moderate shortfall at Mysore Store. Bangalore DC is the only source in cluster with available surplus.', status: 'pending', dest_projected_doh_before: 2.1, dest_projected_doh_after: 5.4, source_doh_after_transfer: 11.0, source_current_stock: 650, dest_current_stock: 80, source_forecast_qty: 180, dest_forecast_qty: 290 },
       ])
       setExceptions([
         { _id: 'se1', run_id: 'sample1', exception_type: 'no_feasible_source', sku: 'SKU-D4010', node: 'N15', description: 'No surplus sources available for SKU-D4010 at Jaipur Store. All cluster nodes below norm.', severity: 'critical', suggested_action: 'Trigger emergency procurement or inter-cluster transfer.' },
@@ -201,7 +188,8 @@ export default function Page() {
       })))
       const result = await callAIAgent(
         `Analyze these inventory transfer recommendations for exceptions and edge cases:\n${recsPayload}`,
-        AGENT_2_ID
+        AGENT_2_ID,
+        { model }
       )
       if (result?.success) {
         const agentExceptions = result?.response?.result?.exceptions
@@ -218,7 +206,96 @@ export default function Page() {
     } catch {}
     setActiveAgentId(null)
     setFlaggingExceptions(false)
-  }, [currentRunId, recommendations, loadExceptions])
+  }, [currentRunId, recommendations, loadExceptions, model])
+
+  const handleGenerateReasoning = useCallback(async (rec: any) => {
+    // Build network context: all recommendations for the same SKU
+    const sameSkuRecs = recommendations.filter((r: any) => r.sku === rec.sku && r._id !== rec._id)
+
+    const networkSourceStock = recommendations
+      .filter((r: any) => r.sku === rec.sku)
+      .reduce((sum: number, r: any) => sum + (r.source_current_stock || 0), 0)
+    const networkSourceForecast = recommendations
+      .filter((r: any) => r.sku === rec.sku)
+      .reduce((sum: number, r: any) => sum + (r.source_forecast_qty || 0), 0)
+    const networkDestStock = recommendations
+      .filter((r: any) => r.sku === rec.sku)
+      .reduce((sum: number, r: any) => sum + (r.dest_current_stock || 0), 0)
+    const networkDestForecast = recommendations
+      .filter((r: any) => r.sku === rec.sku)
+      .reduce((sum: number, r: any) => sum + (r.dest_forecast_qty || 0), 0)
+
+    const primaryRec = {
+      rank: rec.rank,
+      sku: rec.sku,
+      source_node: rec.source_node,
+      source_node_name: rec.source_node_name,
+      dest_node: rec.dest_node,
+      dest_node_name: rec.dest_node_name,
+      transfer_qty: rec.transfer_qty,
+      priority_score: rec.priority_score,
+      source_current_stock: rec.source_current_stock,
+      source_forecast_qty: rec.source_forecast_qty,
+      dest_current_stock: rec.dest_current_stock,
+      dest_forecast_qty: rec.dest_forecast_qty,
+      dest_projected_doh_before: rec.dest_projected_doh_before,
+      dest_projected_doh_after: rec.dest_projected_doh_after,
+      source_doh_after_transfer: rec.source_doh_after_transfer,
+    }
+
+    const networkContext = {
+      same_sku_recommendations: sameSkuRecs.map((r: any) => ({
+        rank: r.rank,
+        source_node_name: r.source_node_name,
+        dest_node_name: r.dest_node_name,
+        transfer_qty: r.transfer_qty,
+        source_current_stock: r.source_current_stock,
+        source_forecast_qty: r.source_forecast_qty,
+        dest_current_stock: r.dest_current_stock,
+        dest_forecast_qty: r.dest_forecast_qty,
+        dest_projected_doh_before: r.dest_projected_doh_before,
+      })),
+      network_aggregates: {
+        total_source_stock: networkSourceStock,
+        total_source_forecast: networkSourceForecast,
+        total_source_excess: networkSourceStock - networkSourceForecast,
+        total_dest_stock: networkDestStock,
+        total_dest_forecast: networkDestForecast,
+        total_dest_shortfall: Math.max(0, networkDestForecast - networkDestStock),
+        shortfall_exceeds_excess: (networkDestForecast - networkDestStock) > (networkSourceStock - networkSourceForecast),
+      },
+    }
+
+    const promptMessage =
+      `Analyze this inventory transfer recommendation and explain WHY it was chosen using the data below.\n\n` +
+      `=== PRIMARY RECOMMENDATION ===\n${JSON.stringify(primaryRec, null, 2)}\n\n` +
+      `=== NETWORK CONTEXT (same SKU: ${rec.sku}) ===\n${JSON.stringify(networkContext, null, 2)}\n\n` +
+      `Instructions:\n` +
+      `1. SOURCE: State the source warehouse, its stock, forecast, and excess (stock - forecast). Use actual numbers.\n` +
+      `2. DESTINATION: State the dest warehouse, its stock, forecast, projected DOH before transfer, and implied shortfall. Use actual numbers.\n` +
+      `3. NETWORK: State total source excess (${networkContext.network_aggregates.total_source_excess}) and total dest shortfall (${networkContext.network_aggregates.total_dest_shortfall}) for SKU ${rec.sku} across the network. State whether shortfall > excess.\n` +
+      `4. TRADE-OFF: If multiple transfers exist for this SKU, explain which was prioritized and why. If only one, explain why this source was the only viable option.`
+
+    const result = await callAIAgent(promptMessage, AGENT_1_ID, { model })
+
+    if (result?.success) {
+      const agentRecs = result?.response?.result?.recommendations
+      if (Array.isArray(agentRecs) && agentRecs.length > 0) {
+        const ar = agentRecs[0]
+        if (ar?.reasoning) {
+          // Update in DB
+          await fetch('/api/recommendations', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({ id: rec._id, reasoning: ar.reasoning }),
+          })
+          // Update local state
+          setRecommendations(prev => prev.map(r => r._id === rec._id ? { ...r, reasoning: ar.reasoning } : r))
+        }
+      }
+    }
+  }, [model, recommendations])
 
   const handleViewRun = useCallback(async (runId: string) => {
     setCurrentRunId(runId)
@@ -243,13 +320,11 @@ export default function Page() {
   return (
     <ErrorBoundary>
       <div style={THEME_VARS} className="min-h-screen bg-background text-foreground font-sans">
-        <AuthProvider>
-          <ProtectedRoute unauthenticatedFallback={<AuthScreen />}>
             <div className="flex h-screen overflow-hidden">
               <div className={`${sidebarOpen ? 'w-48' : 'w-12'} flex-shrink-0 bg-card border-r border-border flex flex-col transition-all duration-200`}>
                 <div className="h-12 flex items-center justify-center border-b border-border">
                   <button onClick={() => setSidebarOpen(p => !p)} className="p-1 hover:bg-muted rounded-sm">
-                    {sidebarOpen ? <LuChevronLeft className="w-4 h-4" /> : <LuChevronRight className="w-4 h-4" />}
+                    {sidebarOpen ? <ChevronLeft className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
                   </button>
                 </div>
                 <nav className="flex-1 py-2 space-y-0.5">
@@ -292,7 +367,18 @@ export default function Page() {
                       <Label htmlFor="sample-toggle" className="text-xs text-muted-foreground cursor-pointer">Sample Data</Label>
                     </div>
                     <Separator orientation="vertical" className="h-5" />
-                    <UserMenu />
+                    <Select value={model} onValueChange={setModel} disabled={generating}>
+                      <SelectTrigger className="h-7 text-xs w-44 rounded-sm">
+                        <SelectValue placeholder="Select model" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="anthropic/claude-3.5-haiku">Claude 3.5 Haiku (fast)</SelectItem>
+                        <SelectItem value="moonshotai/kimi-k2.6">Kimi K2.6 (capable)</SelectItem>
+                        <SelectItem value="openai/gpt-4o-mini">GPT-4o Mini (cheap)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <Separator orientation="vertical" className="h-5" />
+                    <span className="text-xs text-muted-foreground">v1.0</span>
                   </div>
                 </div>
 
@@ -315,13 +401,17 @@ export default function Page() {
                       setExceptions={setExceptions}
                       setCurrentRunId={setCurrentRunId}
                       loadRuns={loadRuns}
+                      model={model}
                     />
                   )}
                   {screen === 'recommendations' && (
-                    <RecommendationsSection recommendations={recommendations} exceptions={exceptions} runId={currentRunId || ''} readOnly={!!viewingRunId} onUpdateStatus={handleUpdateStatus} onFlagExceptions={handleFlagExceptions} flaggingExceptions={flaggingExceptions} activeAgentId={activeAgentId} />
+                    <RecommendationsSection recommendations={recommendations} exceptions={exceptions} runId={currentRunId || ''} readOnly={!!viewingRunId} onUpdateStatus={handleUpdateStatus} onFlagExceptions={handleFlagExceptions} flaggingExceptions={flaggingExceptions} activeAgentId={activeAgentId} onGenerateReasoning={handleGenerateReasoning} model={model} />
                   )}
                   {screen === 'visualizations' && (
                     <VisualizationsSection recommendations={recommendations} exceptions={exceptions} />
+                  )}
+                  {screen === 'pivot' && (
+                    <PivotBuilderSection recommendations={recommendations} model={model} />
                   )}
                   {screen === 'history' && (
                     <HistorySection runs={runs} loading={runsLoading} onViewRun={handleViewRun} />
@@ -329,8 +419,6 @@ export default function Page() {
                 </ScrollArea>
               </div>
             </div>
-          </ProtectedRoute>
-        </AuthProvider>
       </div>
     </ErrorBoundary>
   )

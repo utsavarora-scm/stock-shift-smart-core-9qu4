@@ -1,6 +1,6 @@
 {
   "agent_name": "Recommendation Reasoning Agent",
-  "agent_id": "69ec68b90e3264a9041bab11",
+  "agent_id": "recommendation-reasoning",
   "description": "Receives pre-computed transfer recommendations (shortfall data, source/destination, quantities, dates, priority scores) and generates concise 1-2 sentence business reasoning for each transfer explaining why it is needed and why this source was selected. Returns structured JSON with reasoning field per recommendation.",
   "agent_type": "json",
   "accessor": "result",

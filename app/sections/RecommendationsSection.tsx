@@ -8,7 +8,7 @@ import { Input } from '@/components/ui/input'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { LuLoader, LuChevronDown, LuChevronUp, LuArrowRight, LuTriangleAlert, LuSearch, LuCircleCheck, LuCircleX, LuFilter } from 'react-icons/lu'
+import { Loader2, ChevronDown, ChevronUp, ArrowRight, AlertTriangle, Search, CheckCircle2, XCircle, Filter } from 'lucide-react'
 
 interface Recommendation {
   _id?: string
@@ -50,6 +50,8 @@ interface RecommendationsProps {
   onFlagExceptions: () => void
   flaggingExceptions: boolean
   activeAgentId: string | null
+  onGenerateReasoning?: (rec: Recommendation) => Promise<void>
+  model?: string
 }
 
 function renderMarkdown(text: string) {
@@ -75,9 +77,10 @@ function formatInline(text: string) {
   return parts.map((part, i) => i % 2 === 1 ? <strong key={i} className="font-semibold">{part}</strong> : part)
 }
 
-export default function RecommendationsSection({ recommendations, exceptions, runId, readOnly, onUpdateStatus, onFlagExceptions, flaggingExceptions, activeAgentId }: RecommendationsProps) {
+export default function RecommendationsSection({ recommendations, exceptions, runId, readOnly, onUpdateStatus, onFlagExceptions, flaggingExceptions, activeAgentId, onGenerateReasoning, model }: RecommendationsProps) {
   const [expandedRow, setExpandedRow] = useState<string | null>(null)
   const [searchTerm, setSearchTerm] = useState('')
+  const [generatingReasoning, setGeneratingReasoning] = useState<Set<string>>(new Set())
   const [sortField, setSortField] = useState<string>('rank')
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc')
   const [statusFilter, setStatusFilter] = useState('all')
@@ -116,7 +119,7 @@ export default function RecommendationsSection({ recommendations, exceptions, ru
 
   const SortIcon = ({ field }: { field: string }) => {
     if (sortField !== field) return null
-    return sortDir === 'asc' ? <LuChevronUp className="w-3 h-3 inline ml-0.5" /> : <LuChevronDown className="w-3 h-3 inline ml-0.5" />
+    return sortDir === 'asc' ? <ChevronUp className="w-3 h-3 inline ml-0.5" /> : <ChevronDown className="w-3 h-3 inline ml-0.5" />
   }
 
   const severityColor = (sev: string) => {
@@ -143,11 +146,11 @@ export default function RecommendationsSection({ recommendations, exceptions, ru
             <CardTitle className="text-sm font-semibold">Transfer Recommendations</CardTitle>
             <div className="flex items-center gap-2">
               <div className="relative">
-                <LuSearch className="w-3.5 h-3.5 absolute left-2 top-1/2 -translate-y-1/2 text-muted-foreground" />
+                <Search className="w-3.5 h-3.5 absolute left-2 top-1/2 -translate-y-1/2 text-muted-foreground" />
                 <Input placeholder="Search SKU, node..." className="h-7 pl-7 text-xs w-44 rounded-sm" value={searchTerm} onChange={e => setSearchTerm(e.target.value)} />
               </div>
               <Select value={statusFilter} onValueChange={setStatusFilter}>
-                <SelectTrigger className="h-7 text-xs w-28 rounded-sm"><LuFilter className="w-3 h-3 mr-1" /><SelectValue /></SelectTrigger>
+                <SelectTrigger className="h-7 text-xs w-28 rounded-sm"><Filter className="w-3 h-3 mr-1" /><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="all">All</SelectItem>
                   <SelectItem value="pending">Pending</SelectItem>
@@ -189,7 +192,7 @@ export default function RecommendationsSection({ recommendations, exceptions, ru
                         <TableCell className="font-mono text-xs">{rec.sku}</TableCell>
                         <TableCell>
                           <span className="text-xs">{rec.source_node_name || rec.source_node}</span>
-                          <LuArrowRight className="w-3 h-3 inline mx-1 text-muted-foreground" />
+                          <ArrowRight className="w-3 h-3 inline mx-1 text-muted-foreground" />
                           <span className="text-xs">{rec.dest_node_name || rec.dest_node}</span>
                         </TableCell>
                         <TableCell className="text-right font-semibold">{rec.transfer_qty}</TableCell>
@@ -208,7 +211,39 @@ export default function RecommendationsSection({ recommendations, exceptions, ru
                             <div className="space-y-3">
                               <div>
                                 <p className="text-xs font-semibold mb-1">Business Reasoning</p>
-                                {rec.reasoning ? renderMarkdown(rec.reasoning) : <p className="text-xs text-muted-foreground italic">No reasoning generated</p>}
+                                {rec.reasoning ? renderMarkdown(rec.reasoning) : (
+                                  <div className="flex items-center gap-2">
+                                    <p className="text-xs text-muted-foreground italic">No reasoning generated</p>
+                                    {onGenerateReasoning && !readOnly && (
+                                      <Button
+                                        size="sm"
+                                        variant="outline"
+                                        className="h-6 text-[10px] rounded-sm"
+                                        disabled={generatingReasoning.has(rec._id || `${rec.rank}-${rec.sku}`)}
+                                        onClick={async (e) => {
+                                          e.stopPropagation()
+                                          const key = rec._id || `${rec.rank}-${rec.sku}`
+                                          setGeneratingReasoning(prev => new Set(prev).add(key))
+                                          try {
+                                            await onGenerateReasoning(rec)
+                                          } finally {
+                                            setGeneratingReasoning(prev => {
+                                              const next = new Set(prev)
+                                              next.delete(key)
+                                              return next
+                                            })
+                                          }
+                                        }}
+                                      >
+                                        {generatingReasoning.has(rec._id || `${rec.rank}-${rec.sku}`) ? (
+                                          <><Loader2 className="w-3 h-3 animate-spin mr-1" />Generating...</>
+                                        ) : (
+                                          'Generate Reasoning'
+                                        )}
+                                      </Button>
+                                    )}
+                                  </div>
+                                )}
                               </div>
                               <div className="grid grid-cols-3 gap-4 text-xs">
                                 <div><span className="text-muted-foreground">Dest DOH Before:</span> <span className="font-semibold">{rec.dest_projected_doh_before}</span></div>
@@ -218,10 +253,10 @@ export default function RecommendationsSection({ recommendations, exceptions, ru
                               {!readOnly && rec.status === 'pending' && (
                                 <div className="flex gap-2">
                                   <Button size="sm" className="h-7 text-xs rounded-sm bg-green-600 hover:bg-green-700" onClick={(e) => { e.stopPropagation(); onUpdateStatus(rec._id || '', 'approved') }}>
-                                    <LuCircleCheck className="w-3 h-3 mr-1" />Approve
+                                    <CheckCircle2 className="w-3 h-3 mr-1" />Approve
                                   </Button>
                                   <Button size="sm" variant="destructive" className="h-7 text-xs rounded-sm" onClick={(e) => { e.stopPropagation(); onUpdateStatus(rec._id || '', 'rejected') }}>
-                                    <LuCircleX className="w-3 h-3 mr-1" />Reject
+                                    <XCircle className="w-3 h-3 mr-1" />Reject
                                   </Button>
                                 </div>
                               )}
@@ -241,7 +276,7 @@ export default function RecommendationsSection({ recommendations, exceptions, ru
       {!readOnly && (
         <div className="flex items-center gap-3">
           <Button variant="outline" className="rounded-sm text-xs" onClick={() => { setShowExceptions(true); onFlagExceptions() }} disabled={flaggingExceptions}>
-            {flaggingExceptions ? <><LuLoader className="w-3.5 h-3.5 animate-spin mr-1.5" />Analyzing Exceptions...</> : <><LuTriangleAlert className="w-3.5 h-3.5 mr-1.5" />Flag Exceptions</>}
+            {flaggingExceptions ? <><Loader2 className="w-3.5 h-3.5 animate-spin mr-1.5" />Analyzing Exceptions...</> : <><AlertTriangle className="w-3.5 h-3.5 mr-1.5" />Flag Exceptions</>}
           </Button>
           {activeAgentId && <Badge variant="outline" className="text-xs animate-pulse">Agent processing...</Badge>}
         </div>
@@ -249,9 +284,9 @@ export default function RecommendationsSection({ recommendations, exceptions, ru
 
       {(showExceptions || safeExceptions.length > 0) && (
         <Card className="border shadow-none rounded-sm">
-          <CardHeader className="pb-2"><CardTitle className="text-sm font-semibold flex items-center gap-2"><LuTriangleAlert className="w-4 h-4 text-orange-500" />Exceptions ({safeExceptions.length})</CardTitle></CardHeader>
+          <CardHeader className="pb-2"><CardTitle className="text-sm font-semibold flex items-center gap-2"><AlertTriangle className="w-4 h-4 text-orange-500" />Exceptions ({safeExceptions.length})</CardTitle></CardHeader>
           <CardContent className="p-0">
-            <ScrollArea className="max-h-[300px]">
+            <ScrollArea className="h-[300px]">
               <Table>
                 <TableHeader>
                   <TableRow className="text-xs">

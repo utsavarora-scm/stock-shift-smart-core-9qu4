@@ -5,16 +5,6 @@
  *
  * Client-side wrapper for calling the AI Agent API route.
  * API keys are kept secure on the server.
- *
- * @example
- * ```tsx
- * import { callAIAgent } from '@/lib/aiAgent'
- *
- * const result = await callAIAgent('Hello!', 'agent-id')
- * if (result.success) {
- *   console.log(result.response.result)
- * }
- * ```
  */
 
 import { useState } from 'react'
@@ -48,8 +38,6 @@ export interface AIAgentResponse {
   response: NormalizedAgentResponse
   module_outputs?: ModuleOutputs
   agent_id?: string
-  user_id?: string
-  session_id?: string
   timestamp?: string
   raw_response?: string
   error?: string
@@ -57,8 +45,8 @@ export interface AIAgentResponse {
 }
 
 export interface UploadedFile {
-  asset_id: string
   file_name: string
+  file_path: string
   success: boolean
   error?: string
 }
@@ -66,6 +54,7 @@ export interface UploadedFile {
 export interface UploadResponse {
   success: boolean
   asset_ids: string[]
+  file_paths: string[]
   files: UploadedFile[]
   total_files: number
   successful_uploads: number
@@ -75,32 +64,34 @@ export interface UploadResponse {
   error?: string
 }
 
-const POLL_TIMEOUT_MS = 5 * 60 * 1000 // 5 minutes
-
 /**
  * Call the AI Agent via server-side API route.
- * Submits an async task then polls from the client until completion.
+ * Makes a synchronous call and returns the result.
  */
 export async function callAIAgent(
   message: string,
   agent_id: string,
-  options?: { user_id?: string; session_id?: string; assets?: string[] }
+  options?: { assets?: string[]; model?: string }
 ): Promise<AIAgentResponse> {
   try {
-    // 1. Submit task — returns { task_id, agent_id, user_id, session_id }
-    const submitRes = await fetchWrapper('/api/agent', {
+    const controller = new AbortController()
+    const timeoutId = setTimeout(() => controller.abort(), 5 * 60 * 1000) // 5 min client timeout
+
+    const res = await fetchWrapper('/api/agent', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
       body: JSON.stringify({
         message,
         agent_id,
-        user_id: options?.user_id,
-        session_id: options?.session_id,
         assets: options?.assets,
+        model: options?.model,
       }),
     })
 
-    if (!submitRes) {
+    clearTimeout(timeoutId)
+
+    if (!res) {
       return {
         success: false,
         response: { status: 'error', result: {}, message: 'No response from server' },
@@ -108,63 +99,8 @@ export async function callAIAgent(
       }
     }
 
-    const submitData = await submitRes.json()
-
-    // If submit itself failed or no task_id returned, return as-is
-    if (!submitData.task_id) {
-      return submitData.success === false
-        ? submitData
-        : {
-            success: false,
-            response: { status: 'error', result: {}, message: 'No task_id in response' },
-            error: 'No task_id in response',
-          }
-    }
-
-    const { task_id, user_id, session_id } = submitData
-
-    // 2. Poll POST /api/agent with { task_id } — adaptive backoff from CSR
-    const startTime = Date.now()
-    let attempt = 0
-
-    while (Date.now() - startTime < POLL_TIMEOUT_MS) {
-      const delay = Math.min(300 * Math.pow(1.5, attempt), 3000)
-      await new Promise(r => setTimeout(r, delay))
-      attempt++
-
-      const pollRes = await fetchWrapper('/api/agent', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ task_id }),
-      })
-      if (!pollRes) {
-        continue // fetchWrapper returned undefined (redirect/error) — retry next poll
-      }
-      const pollData = await pollRes.json()
-
-      if (pollData.status === 'processing') {
-        continue
-      }
-
-      // Completed or failed — attach agent_id/user_id/session_id and return
-      return {
-        ...pollData,
-        agent_id,
-        user_id,
-        session_id,
-      }
-    }
-
-    // Timed out
-    return {
-      success: false,
-      response: {
-        status: 'error',
-        result: {},
-        message: 'Agent task timed out after 5 minutes',
-      },
-      error: 'Agent task timed out after 5 minutes',
-    }
+    const data = await res.json()
+    return data
   } catch (error) {
     return {
       success: false,
@@ -188,6 +124,7 @@ export async function uploadFiles(files: File | File[]): Promise<UploadResponse>
     return {
       success: false,
       asset_ids: [],
+      file_paths: [],
       files: [],
       total_files: 0,
       successful_uploads: 0,
@@ -215,6 +152,7 @@ export async function uploadFiles(files: File | File[]): Promise<UploadResponse>
     return {
       success: false,
       asset_ids: [],
+      file_paths: [],
       files: [],
       total_files: fileArray.length,
       successful_uploads: 0,
@@ -237,7 +175,7 @@ export function useAIAgent() {
   const callAgent = async (
     message: string,
     agent_id: string,
-    options?: { user_id?: string; session_id?: string; assets?: string[] }
+    options?: { assets?: string[]; model?: string }
   ) => {
     setLoading(true)
     setError(null)

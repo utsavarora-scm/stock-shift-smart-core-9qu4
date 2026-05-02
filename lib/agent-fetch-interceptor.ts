@@ -1,13 +1,12 @@
 /**
- * Global Fetch Interceptor for Lyzr Agent API calls
+ * Global Fetch Interceptor for Agent API calls
  *
  * Detects parse failures and shows modal for user to click "Fix with AI"
  * Works even when AI-generated code uses raw fetch() instead of useAgent hook
  */
 
-// Lyzr Agent API endpoint to intercept (tenant-aware via NEXT_PUBLIC_ env, falls back to SaaS)
-const LYZR_AGENT_BASE_URL = process.env.NEXT_PUBLIC_LYZR_AGENT_BASE_URL || 'https://agent-prod.studio.lyzr.ai'
-const LYZR_API_URL = `${LYZR_AGENT_BASE_URL}/v3/inference/chat`
+// Intercept local agent API calls for error detection
+const LOCAL_AGENT_API = '/api/agent'
 
 import { isInIframe } from '@/components/ErrorBoundary'
 
@@ -104,7 +103,7 @@ function detectResponseIssue(data: Record<string, unknown>): { hasIssue: boolean
         type: 'api_error',
         message: data.error as string,
         raw_response: (data.details || data.raw_response) as string | undefined,
-        endpoint: LYZR_API_URL,
+        endpoint: LOCAL_AGENT_API,
         timestamp: new Date().toISOString(),
         userAgent: navigator.userAgent,
         url: window.location.href,
@@ -120,7 +119,7 @@ function detectResponseIssue(data: Record<string, unknown>): { hasIssue: boolean
         type: 'parse_error',
         message: 'JSON parsing failed but valid data exists in raw_response',
         raw_response: data.raw_response as string | undefined,
-        endpoint: LYZR_API_URL,
+        endpoint: LOCAL_AGENT_API,
         timestamp: new Date().toISOString(),
         userAgent: navigator.userAgent,
         url: window.location.href,
@@ -142,7 +141,7 @@ function detectResponseIssue(data: Record<string, unknown>): { hasIssue: boolean
             type: 'parse_error',
             message: response.error as string,
             raw_response: rawResponse,
-            endpoint: LYZR_API_URL,
+            endpoint: LOCAL_AGENT_API,
             timestamp: new Date().toISOString(),
             userAgent: navigator.userAgent,
             url: window.location.href,
@@ -192,13 +191,12 @@ async function interceptedFetch(
 
   const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
 
-  // Only intercept Lyzr Agent API calls (tenant-aware host match)
-  const lyzrAgentHost = new URL(LYZR_AGENT_BASE_URL).host
-  if (!url.includes(lyzrAgentHost)) {
+  // Only intercept local agent API calls
+  if (!url.includes(LOCAL_AGENT_API)) {
     return originalFetch(input, init)
   }
 
-  console.log('[AgentInterceptor] Intercepting Lyzr Agent API call')
+  console.log('[AgentInterceptor] Intercepting agent API call')
 
   try {
     const response = await originalFetch(input, init)
@@ -258,7 +256,7 @@ export function installAgentInterceptor(): void {
 
   window.fetch = interceptedFetch as typeof fetch
   interceptorInstalled = true
-  console.log('[AgentInterceptor] Installed global fetch interceptor for Lyzr Agent API')
+  console.log('[AgentInterceptor] Installed global fetch interceptor for agent API')
 }
 
 /**

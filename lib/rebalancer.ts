@@ -2,6 +2,7 @@ import type {
   ParsedInputs, Recommendation, RebalanceException, SourceCandidate,
   RejectionReason, TransferType,
 } from './types'
+import { resolveCoords } from './cityCoords'
 
 export interface RebalanceOptions {
   topN?: number
@@ -70,8 +71,16 @@ export function rebalance(inputs: ParsedInputs, options?: RebalanceOptions): Reb
   }
   const { clusters, inventory, norms, forecast, leadTimes } = inputs
 
-  const clusterMap: Record<string, { node_name: string; cluster_id: string }> = {}
-  clusters.forEach(c => { clusterMap[c.node_id] = { node_name: c.node_name, cluster_id: c.cluster_id } })
+  const clusterMap: Record<string, { node_name: string; cluster_id: string; lat?: number; lng?: number }> = {}
+  clusters.forEach(c => {
+    const coords = resolveCoords(c.node_name, c.latitude, c.longitude)
+    clusterMap[c.node_id] = {
+      node_name: c.node_name,
+      cluster_id: c.cluster_id,
+      lat: coords?.lat,
+      lng: coords?.lng,
+    }
+  })
 
   const demandMap: Record<string, number> = {}
   const demandDays: Record<string, Set<string>> = {}
@@ -273,6 +282,10 @@ export function rebalance(inputs: ParsedInputs, options?: RebalanceOptions): Reb
       shortfall_severity: Math.round(shortfallSeverity * 100) / 100,
       demand_velocity: Math.round(demandVelocity * 100) / 100,
       lt_penalty: Math.round(ltPenalty * 100) / 100,
+      source_lat: clusterMap[winner.node_id]?.lat,
+      source_lng: clusterMap[winner.node_id]?.lng,
+      dest_lat: clusterMap[sf.node_id]?.lat,
+      dest_lng: clusterMap[sf.node_id]?.lng,
       dest_projected_doh_before: Math.round(destDohBefore * 10) / 10,
       dest_projected_doh_after: Math.round(destDohAfter * 10) / 10,
       source_doh_after_transfer: Math.round(srcDohAfter * 10) / 10,

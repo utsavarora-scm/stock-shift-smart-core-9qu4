@@ -32,6 +32,11 @@ const RecommendationSchema = new mongoose.Schema({
   shortfall_severity: { type: Number, default: 0 },
   demand_velocity: { type: Number, default: 0 },
   lt_penalty: { type: Number, default: 0 },
+  // Geographic coords — left undefined when no coord could be resolved for the node.
+  source_lat: { type: Number },
+  source_lng: { type: Number },
+  dest_lat: { type: Number },
+  dest_lng: { type: Number },
 })
 
 export default async function getRecommendationModel() {

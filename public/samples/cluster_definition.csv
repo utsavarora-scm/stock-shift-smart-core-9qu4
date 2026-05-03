@@ -1,11 +1,11 @@
-node_id,node_name,node_type,cluster_id
-N001,Mumbai Central Warehouse,warehouse,C01
-N002,Delhi Distribution Hub,distribution_center,C01
-N003,Bangalore Mega Store,store,C02
-N004,Chennai Regional Depot,warehouse,C02
-N005,Hyderabad Fulfillment Center,distribution_center,C03
-N006,Pune Retail Outlet,store,C01
-N007,Kolkata Storage Facility,warehouse,C03
-N008,Ahmedabad Mini Hub,distribution_center,C01
-N009,Jaipur City Store,store,C03
-N010,Lucknow Logistics Park,warehouse,C02
+node_id,node_name,node_type,cluster_id,latitude,longitude
+N001,Mumbai Central Warehouse,warehouse,C01,19.0760,72.8777
+N002,Delhi Distribution Hub,distribution_center,C01,28.6139,77.2090
+N003,Bangalore Mega Store,store,C02,12.9716,77.5946
+N004,Chennai Regional Depot,warehouse,C02,13.0827,80.2707
+N005,Hyderabad Fulfillment Center,distribution_center,C03,17.3850,78.4867
+N006,Pune Retail Outlet,store,C01,18.5204,73.8567
+N007,Kolkata Storage Facility,warehouse,C03,22.5726,88.3639
+N008,Ahmedabad Mini Hub,distribution_center,C01,23.0225,72.5714
+N009,Jaipur City Store,store,C03,,
+N010,Lucknow Logistics Park,warehouse,C02,,

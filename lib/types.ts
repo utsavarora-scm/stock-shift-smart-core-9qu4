@@ -1,4 +1,4 @@
-export interface ClusterRow   { node_id: string; node_name: string; node_type: string; cluster_id: string }
+export interface ClusterRow   { node_id: string; node_name: string; node_type: string; cluster_id: string; latitude?: string; longitude?: string }
 export interface InventoryRow { node_id: string; sku: string; current_stock: string }
 export interface NormRow      { node_id: string; sku: string; min_doh: string }
 export interface ForecastRow  { node_id: string; sku: string; date: string; forecast_qty: string }
@@ -61,6 +61,12 @@ export interface Recommendation {
   shortfall_severity?: number
   demand_velocity?: number
   lt_penalty?: number
+  // Optional geographic coordinates for the network flow map.
+  // Resolved from cluster CSV first, then a city-name lookup; missing when neither matches.
+  source_lat?: number
+  source_lng?: number
+  dest_lat?: number
+  dest_lng?: number
 }
 
 export type ExceptionType = 'no_feasible_source' | 'high_risk_sku' | 'invalid_transfer' | 'circular_risk'

@@ -8,6 +8,7 @@ import { Network, LayoutGrid, TrendingDown, Info, ArrowLeftRight, AlertTriangle,
 import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, ReferenceLine
 } from 'recharts'
+import { INDIA_OUTLINE, INDIA_BBOX } from '@/lib/indiaOutline'
 
 // ─── Types ─────────────────────────────────────────────────────
 interface Recommendation {
@@ -24,6 +25,11 @@ interface Recommendation {
   dest_projected_doh_after: number
   source_doh_after_transfer: number
   status: string
+  // Optional geographic coords (set by the engine when resolvable from cluster CSV or city lookup).
+  source_lat?: number
+  source_lng?: number
+  dest_lat?: number
+  dest_lng?: number
 }
 
 interface ExceptionItem {
@@ -435,15 +441,16 @@ function SKUHealthHeatmap({ recommendations }: { recommendations: Recommendation
 // ─── 3. Network Flow Map (REBUILT with SVG) ───────────────────
 function NetworkFlowMap({ recommendations, exceptions }: VisualizationsProps) {
   const containerRef = useRef<HTMLDivElement>(null)
-  const [dimensions, setDimensions] = useState({ width: 800, height: 520 })
+  const [dimensions, setDimensions] = useState({ width: 1000, height: 720 })
   const [hoveredNode, setHoveredNode] = useState<string | null>(null)
   const [hoveredEdge, setHoveredEdge] = useState<string | null>(null)
+  const [viewMode, setViewMode] = useState<'geographic' | 'schematic'>('geographic')
 
   useEffect(() => {
     if (!containerRef.current) return
     const obs = new ResizeObserver(entries => {
       const { width } = entries[0].contentRect
-      setDimensions({ width: Math.max(600, width), height: Math.max(420, Math.min(560, width * 0.6)) })
+      setDimensions({ width: Math.max(800, width), height: Math.max(580, Math.min(780, width * 0.78)) })
     })
     obs.observe(containerRef.current)
     return () => obs.disconnect()
@@ -454,7 +461,8 @@ function NetworkFlowMap({ recommendations, exceptions }: VisualizationsProps) {
   const nodesData = useMemo(() => {
     const nodeMap = new Map<string, {
       id: string; name: string; shortCode: string; isSource: boolean; isDest: boolean;
-      worstDoh: number; worstRatio: number; status: 'shortfall' | 'warning' | 'surplus'
+      worstDoh: number; worstRatio: number; status: 'shortfall' | 'warning' | 'surplus';
+      lat?: number; lng?: number;
     }>()
 
     const norm = DEFAULT_NORM_DOH
@@ -470,10 +478,14 @@ function NetworkFlowMap({ recommendations, exceptions }: VisualizationsProps) {
           worstDoh: r.source_doh_after_transfer,
           worstRatio: r.source_doh_after_transfer / norm,
           status: 'surplus',
+          lat: r.source_lat,
+          lng: r.source_lng,
         })
       } else {
         const n = nodeMap.get(r.source_node)!
         n.isSource = true
+        if (n.lat === undefined && r.source_lat !== undefined) n.lat = r.source_lat
+        if (n.lng === undefined && r.source_lng !== undefined) n.lng = r.source_lng
         if (r.source_doh_after_transfer < n.worstDoh) {
           n.worstDoh = r.source_doh_after_transfer
           n.worstRatio = r.source_doh_after_transfer / norm
@@ -490,10 +502,14 @@ function NetworkFlowMap({ recommendations, exceptions }: VisualizationsProps) {
           worstDoh: r.dest_projected_doh_before,
           worstRatio: r.dest_projected_doh_before / norm,
           status: 'shortfall',
+          lat: r.dest_lat,
+          lng: r.dest_lng,
         })
       } else {
         const n = nodeMap.get(r.dest_node)!
         n.isDest = true
+        if (n.lat === undefined && r.dest_lat !== undefined) n.lat = r.dest_lat
+        if (n.lng === undefined && r.dest_lng !== undefined) n.lng = r.dest_lng
         if (r.dest_projected_doh_before < n.worstDoh) {
           n.worstDoh = r.dest_projected_doh_before
           n.worstRatio = r.dest_projected_doh_before / norm
@@ -511,20 +527,89 @@ function NetworkFlowMap({ recommendations, exceptions }: VisualizationsProps) {
     return Array.from(nodeMap.values())
   }, [recommendations])
 
-  // Layout: sources at top row, destinations at bottom row
-  const nodePositions = useMemo(() => {
+  // Layout: geographic when most nodes have coords, schematic (top/bottom rows) otherwise.
+  const layout = useMemo(() => {
     const positions: Record<string, { x: number; y: number }> = {}
     const w = dimensions.width
     const h = dimensions.height
-    const pad = 80
+    const pad = 60
+
+    const withCoords = nodesData.filter(n => n.lat !== undefined && n.lng !== undefined)
+    const orphans = nodesData.filter(n => n.lat === undefined || n.lng === undefined)
+    // Geographic mode is only viable with at least two coord-resolved nodes;
+    // otherwise we silently fall back to schematic regardless of viewMode.
+    const useGeo = viewMode === 'geographic' && withCoords.length >= 2
+
+    if (useGeo) {
+      // Always project India's bounding box (not just visible cities) so the
+      // map view is stable across runs and the outline stays recognisable.
+      const latRange = INDIA_BBOX.maxLat - INDIA_BBOX.minLat
+      const lngRange = INDIA_BBOX.maxLng - INDIA_BBOX.minLng
+      const usableW = w - 2 * pad
+      const usableH = h - 2 * pad
+      const scale = Math.min(usableW / lngRange, usableH / latRange)
+      const cLat = (INDIA_BBOX.minLat + INDIA_BBOX.maxLat) / 2
+      const cLng = (INDIA_BBOX.minLng + INDIA_BBOX.maxLng) / 2
+      const project = (lat: number, lng: number) => ({
+        x: w / 2 + (lng - cLng) * scale,
+        y: h / 2 - (lat - cLat) * scale,
+      })
+
+      withCoords.forEach(n => { positions[n.id] = project(n.lat!, n.lng!) })
+      orphans.forEach((n, i) => {
+        // Park orphans in a row along the bottom edge so they remain visible.
+        const spacing = (w - 2 * pad) / Math.max(orphans.length - 1, 1)
+        positions[n.id] = {
+          x: orphans.length === 1 ? w / 2 : pad + i * spacing,
+          y: h - 18,
+        }
+      })
+
+      // Resolve overlaps between nearby cities (e.g. Mumbai/Pune, Delhi/Noida)
+      // by gently pushing them apart. We cap displacement so cities don't drift
+      // wildly from their geographic position.
+      const minDist = 56 // ~ 2 * nodeRadius + breathing room
+      const ids = Object.keys(positions)
+      for (let iter = 0; iter < 30; iter++) {
+        let moved = false
+        for (let i = 0; i < ids.length; i++) {
+          for (let j = i + 1; j < ids.length; j++) {
+            const a = positions[ids[i]]
+            const b = positions[ids[j]]
+            const dx = b.x - a.x
+            const dy = b.y - a.y
+            const d = Math.sqrt(dx * dx + dy * dy) || 0.01
+            if (d < minDist) {
+              const push = (minDist - d) / 2
+              const ux = dx / d
+              const uy = dy / d
+              a.x -= ux * push; a.y -= uy * push
+              b.x += ux * push; b.y += uy * push
+              moved = true
+            }
+          }
+        }
+        if (!moved) break
+      }
+
+      const outlinePoints = INDIA_OUTLINE.map(([lat, lng]) => project(lat, lng))
+
+      return {
+        positions,
+        outlinePoints,
+        mode: 'geographic' as const,
+        withCoords: withCoords.length,
+        total: nodesData.length,
+      }
+    }
+
+    // Schematic mode: sources top row, destinations bottom row
     const topY = pad + 40
     const bottomY = h - pad - 20
-
     const sources = nodesData.filter(n => n.isSource && !n.isDest)
     const dests = nodesData.filter(n => n.isDest && !n.isSource)
     const both = nodesData.filter(n => n.isSource && n.isDest)
 
-    // Sources top row
     const topNodes = [...sources, ...both]
     topNodes.forEach((n, i) => {
       const spacing = (w - 2 * pad) / Math.max(topNodes.length - 1, 1)
@@ -533,8 +618,6 @@ function NetworkFlowMap({ recommendations, exceptions }: VisualizationsProps) {
         y: topY,
       }
     })
-
-    // Destinations bottom row
     dests.forEach((n, i) => {
       const spacing = (w - 2 * pad) / Math.max(dests.length - 1, 1)
       positions[n.id] = {
@@ -543,17 +626,24 @@ function NetworkFlowMap({ recommendations, exceptions }: VisualizationsProps) {
       }
     })
 
-    // If only 3 nodes total, use triangle
-    if (nodesData.length === 3 && nodesData.length <= 3) {
+    if (nodesData.length === 3) {
       const sorted = [...nodesData].sort((a, b) => b.worstDoh - a.worstDoh)
-      // Highest DOH (surplus) bottom-left, middle top-center, lowest (shortfall) bottom-right
-      positions[sorted[0].id] = { x: pad + 30, y: bottomY }         // surplus bottom-left
-      positions[sorted[1].id] = { x: w / 2, y: topY }               // middle top-center
-      positions[sorted[2].id] = { x: w - pad - 30, y: bottomY }     // shortfall bottom-right
+      positions[sorted[0].id] = { x: pad + 30, y: bottomY }
+      positions[sorted[1].id] = { x: w / 2, y: topY }
+      positions[sorted[2].id] = { x: w - pad - 30, y: bottomY }
     }
 
-    return positions
-  }, [nodesData, dimensions])
+    return {
+      positions,
+      outlinePoints: null as { x: number; y: number }[] | null,
+      mode: 'schematic' as const,
+      withCoords: withCoords.length,
+      total: nodesData.length,
+    }
+  }, [nodesData, dimensions, viewMode])
+
+  const nodePositions = layout.positions
+  const canUseGeo = nodesData.filter(n => n.lat !== undefined && n.lng !== undefined).length >= 2
 
   const maxQty = useMemo(() => Math.max(...edges.map(e => e.totalQty), 1), [edges])
 
@@ -604,7 +694,7 @@ function NetworkFlowMap({ recommendations, exceptions }: VisualizationsProps) {
     )
   }
 
-  const nodeRadius = 32
+  const nodeRadius = 22
 
   return (
     <div ref={containerRef} className="w-full">
@@ -622,6 +712,38 @@ function NetworkFlowMap({ recommendations, exceptions }: VisualizationsProps) {
             <span className="text-[10px] text-muted-foreground">{pill.label}</span>
           </div>
         ))}
+        <div className="ml-auto flex items-center rounded-md border border-border overflow-hidden text-[11px]">
+          <button
+            onClick={() => setViewMode('geographic')}
+            disabled={!canUseGeo}
+            title={
+              canUseGeo
+                ? `Plot warehouses on India by lat/lng. ${layout.withCoords}/${layout.total} nodes have coordinates.`
+                : 'Geographic view needs at least 2 nodes with coordinates. Add lat/lng to your cluster CSV or use recognized city names.'
+            }
+            className={`flex items-center gap-1.5 px-2.5 py-1 transition-colors ${
+              viewMode === 'geographic' && canUseGeo
+                ? 'bg-emerald-600 text-white'
+                : 'bg-card text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-50 disabled:cursor-not-allowed'
+            }`}
+          >
+            <Network className="w-3 h-3" />
+            Geographic
+            <span className="opacity-70 text-[10px]">({layout.withCoords}/{layout.total})</span>
+          </button>
+          <button
+            onClick={() => setViewMode('schematic')}
+            title="Sources on top, destinations on bottom — useful when nodes lack coordinates."
+            className={`flex items-center gap-1.5 px-2.5 py-1 border-l border-border transition-colors ${
+              viewMode === 'schematic' || !canUseGeo
+                ? 'bg-foreground text-background'
+                : 'bg-card text-muted-foreground hover:text-foreground hover:bg-muted'
+            }`}
+          >
+            <ArrowLeftRight className="w-3 h-3" />
+            Schematic
+          </button>
+        </div>
       </div>
 
       <svg
@@ -631,18 +753,19 @@ function NetworkFlowMap({ recommendations, exceptions }: VisualizationsProps) {
         viewBox={`0 0 ${dimensions.width} ${dimensions.height}`}
       >
         <defs>
-          {/* Arrowhead markers for each edge */}
-          <marker id="arrow-blue" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto" fill="hsl(220, 75%, 50%)">
-            <polygon points="0 0, 10 4, 0 8" />
+          {/* Arrowhead markers — markerUnits="userSpaceOnUse" keeps them at a
+              fixed pixel size regardless of the edge's stroke width. */}
+          <marker id="arrow-blue" markerUnits="userSpaceOnUse" markerWidth="14" markerHeight="10" refX="13" refY="5" orient="auto" fill="hsl(220, 75%, 50%)">
+            <polygon points="0 0, 14 5, 0 10" />
           </marker>
-          <marker id="arrow-blue-hover" markerWidth="12" markerHeight="9" refX="11" refY="4.5" orient="auto" fill="hsl(220, 85%, 40%)">
-            <polygon points="0 0, 12 4.5, 0 9" />
+          <marker id="arrow-blue-hover" markerUnits="userSpaceOnUse" markerWidth="16" markerHeight="11" refX="15" refY="5.5" orient="auto" fill="hsl(220, 85%, 40%)">
+            <polygon points="0 0, 16 5.5, 0 11" />
           </marker>
-          <marker id="arrow-red" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto" fill="hsl(0, 70%, 50%)">
-            <polygon points="0 0, 10 4, 0 8" />
+          <marker id="arrow-red" markerUnits="userSpaceOnUse" markerWidth="14" markerHeight="10" refX="13" refY="5" orient="auto" fill="hsl(0, 70%, 50%)">
+            <polygon points="0 0, 14 5, 0 10" />
           </marker>
-          <marker id="arrow-red-hover" markerWidth="12" markerHeight="9" refX="11" refY="4.5" orient="auto" fill="hsl(0, 80%, 40%)">
-            <polygon points="0 0, 12 4.5, 0 9" />
+          <marker id="arrow-red-hover" markerUnits="userSpaceOnUse" markerWidth="16" markerHeight="11" refX="15" refY="5.5" orient="auto" fill="hsl(0, 80%, 40%)">
+            <polygon points="0 0, 16 5.5, 0 11" />
           </marker>
           <style>{`
             @keyframes flowDash {
@@ -656,6 +779,19 @@ function NetworkFlowMap({ recommendations, exceptions }: VisualizationsProps) {
             }
           `}</style>
         </defs>
+
+        {/* India outline — sits behind everything else for geographic orientation. */}
+        {layout.outlinePoints && (
+          <g pointerEvents="none">
+            <polygon
+              points={layout.outlinePoints.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ')}
+              fill="hsl(220, 20%, 96%)"
+              stroke="hsl(220, 15%, 78%)"
+              strokeWidth={1}
+              strokeLinejoin="round"
+            />
+          </g>
+        )}
 
         {/* Edges */}
         {edges.map(edge => {
@@ -683,20 +819,10 @@ function NetworkFlowMap({ recommendations, exceptions }: VisualizationsProps) {
           const nx = dx / dist
           const ny = dy / dist
 
-          const x1 = src.x + nx * (nodeRadius + 4)
-          const y1 = src.y + ny * (nodeRadius + 4)
-          const x2 = tgt.x - nx * (nodeRadius + 12)
-          const y2 = tgt.y - ny * (nodeRadius + 12)
-
-          // Curved path for multiple edges or visual clarity
-          const mx = (x1 + x2) / 2
-          const my = (y1 + y2) / 2
-
-          // Mid-path label position
-          const labelX = mx
-          const labelY = my
-
-          const label = `${edge.skus.length} SKU${edge.skus.length > 1 ? 's' : ''} · ${edge.totalQty} units`
+          const x1 = src.x + nx * (nodeRadius + 2)
+          const y1 = src.y + ny * (nodeRadius + 2)
+          const x2 = tgt.x - nx * (nodeRadius + 2)
+          const y2 = tgt.y - ny * (nodeRadius + 2)
 
           return (
             <g key={key}>
@@ -720,30 +846,6 @@ function NetworkFlowMap({ recommendations, exceptions }: VisualizationsProps) {
                 markerEnd={`url(#${arrowId})`}
                 strokeLinecap="round"
               />
-              {/* Mid-path label (always visible) */}
-              <g>
-                <rect
-                  x={labelX - label.length * 3.2}
-                  y={labelY - 10}
-                  width={label.length * 6.4}
-                  height={20}
-                  rx={4}
-                  fill={isHovered ? 'hsl(220, 15%, 12%)' : 'hsl(0, 0%, 100%)'}
-                  fillOpacity={isHovered ? 0.95 : 0.9}
-                  stroke={isHovered ? 'transparent' : 'hsl(220, 15%, 85%)'}
-                  strokeWidth={0.5}
-                />
-                <text
-                  x={labelX}
-                  y={labelY + 4}
-                  textAnchor="middle"
-                  fill={isHovered ? 'white' : 'hsl(220, 15%, 35%)'}
-                  fontSize={10}
-                  fontWeight={500}
-                >
-                  {label}
-                </text>
-              </g>
             </g>
           )
         })}
@@ -811,28 +913,82 @@ function NetworkFlowMap({ recommendations, exceptions }: VisualizationsProps) {
                 {node.shortCode}
               </text>
 
-              {/* Full name below */}
+              {/* DOH label directly below the circle (full name shown on hover). */}
               <text
                 x={pos.x}
-                y={pos.y + nodeRadius + 16}
-                textAnchor="middle"
-                fill="hsl(220, 20%, 30%)"
-                fontSize={11}
-                fontWeight={500}
-              >
-                {node.name}
-              </text>
-
-              {/* DOH label below name */}
-              <text
-                x={pos.x}
-                y={pos.y + nodeRadius + 30}
+                y={pos.y + nodeRadius + 13}
                 textAnchor="middle"
                 fill={node.status === 'shortfall' ? 'hsl(0, 70%, 50%)' : node.status === 'warning' ? 'hsl(38, 70%, 45%)' : 'hsl(145, 60%, 35%)'}
                 fontSize={10}
                 fontWeight={600}
               >
                 {node.worstDoh.toFixed(1)}d DOH
+              </text>
+
+              {/* Hover tooltip — full warehouse name on a small chip above the node. */}
+              {isHovered && (
+                <g pointerEvents="none">
+                  <rect
+                    x={pos.x - (node.name.length * 3.4 + 8)}
+                    y={pos.y - nodeRadius - 24}
+                    width={node.name.length * 6.8 + 16}
+                    height={20}
+                    rx={4}
+                    fill="hsl(220, 15%, 12%)"
+                    fillOpacity={0.95}
+                  />
+                  <text
+                    x={pos.x}
+                    y={pos.y - nodeRadius - 10}
+                    textAnchor="middle"
+                    fill="white"
+                    fontSize={11}
+                    fontWeight={500}
+                  >
+                    {node.name}
+                  </text>
+                </g>
+              )}
+            </g>
+          )
+        })}
+
+        {/* Edge labels — rendered last so they sit on top of every other layer. */}
+        {edges.map(edge => {
+          const src = nodePositions[edge.source]
+          const tgt = nodePositions[edge.target]
+          if (!src || !tgt) return null
+          const key = `${edge.source}__${edge.target}`
+          const isHovered = hoveredEdge === key
+          const label = `${edge.skus.length} SKU${edge.skus.length > 1 ? 's' : ''} · ${edge.totalQty}u`
+          const labelX = (src.x + tgt.x) / 2
+          const labelY = (src.y + tgt.y) / 2
+          const padX = 6
+          const charW = 5.4
+          const w = label.length * charW + padX * 2
+          const h = 16
+          return (
+            <g key={`label-${key}`} pointerEvents="none">
+              <rect
+                x={labelX - w / 2}
+                y={labelY - h / 2}
+                width={w}
+                height={h}
+                rx={3}
+                fill={isHovered ? 'hsl(220, 15%, 12%)' : 'white'}
+                fillOpacity={isHovered ? 0.95 : 0.92}
+                stroke={isHovered ? 'transparent' : 'hsl(220, 15%, 82%)'}
+                strokeWidth={0.75}
+              />
+              <text
+                x={labelX}
+                y={labelY + 3}
+                textAnchor="middle"
+                fill={isHovered ? 'white' : 'hsl(220, 18%, 28%)'}
+                fontSize={9}
+                fontWeight={500}
+              >
+                {label}
               </text>
             </g>
           )

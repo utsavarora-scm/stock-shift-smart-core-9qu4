@@ -6,6 +6,8 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Progress } from '@/components/ui/progress'
 import { Loader2, Upload, FileText, CheckCircle2, AlertTriangle, X, BarChart3, Clock, Inbox, AlertCircle, Download } from 'lucide-react'
+import { parseCsv, rebalance } from '@/lib/rebalancer'
+import type { ClusterRow, InventoryRow, NormRow, ForecastRow, LeadTimeRow, ParsedInputs } from '@/lib/types'
 
 interface RunSummary {
   lastRunDate: string
@@ -51,19 +53,6 @@ const CSV_CONFIGS: Omit<CsvFile, 'file' | 'valid' | 'error'>[] = [
   { name: 'lead_times', label: 'Lead Times', requiredColumns: ['source_node_id', 'dest_node_id', 'lead_time_days'] },
 ]
 
-function parseCsv(text: string): { headers: string[]; rows: Record<string, string>[] } {
-  const lines = text.trim().split('\n')
-  if (lines.length === 0) return { headers: [], rows: [] }
-  const headers = lines[0].split(',').map(h => h.trim().toLowerCase().replace(/"/g, ''))
-  const rows = lines.slice(1).filter(l => l.trim()).map(line => {
-    const vals = line.split(',').map(v => v.trim().replace(/"/g, ''))
-    const row: Record<string, string> = {}
-    headers.forEach((h, i) => { row[h] = vals[i] || '' })
-    return row
-  })
-  return { headers, rows }
-}
-
 export default function DashboardSection({
   runSummary, onGenerateComplete, activeAgentId, setActiveAgentId,
   genStep, setGenStep, generating, setGenerating, genError, setGenError,
@@ -103,7 +92,6 @@ export default function DashboardSection({
     setGenProgress('Parsing CSV files...')
 
     try {
-      // Step 1: Parse all CSV data
       const parsed: Record<string, any[]> = {}
       for (const csvFile of csvFiles) {
         if (!csvFile.file) throw new Error(`Missing file: ${csvFile.label}`)
@@ -112,187 +100,18 @@ export default function DashboardSection({
         parsed[csvFile.name] = rows
       }
 
-      const clusters = parsed['cluster_definition']
-      const inventory = parsed['inventory_snapshot']
-      const norms = parsed['holding_norms']
-      const forecast = parsed['demand_forecast']
-      const leadTimes = parsed['lead_times']
-
       setGenStep(2)
-      setGenProgress('Detecting shortfalls...')
+      setGenProgress('Computing recommendations...')
 
-      // Build lookup maps
-      const clusterMap: Record<string, any> = {}
-      clusters.forEach(c => { clusterMap[c.node_id] = c })
-
-      const demandMap: Record<string, number> = {}
-      const demandDays: Record<string, Set<string>> = {}
-      forecast.forEach(f => {
-        const key = `${f.node_id}__${f.sku}`
-        demandMap[key] = (demandMap[key] || 0) + parseFloat(f.forecast_qty || '0')
-        if (!demandDays[key]) demandDays[key] = new Set()
-        demandDays[key].add(f.date)
-      })
-      const avgDemand: Record<string, number> = {}
-      Object.keys(demandMap).forEach(k => {
-        const days = demandDays[k]?.size || 1
-        avgDemand[k] = demandMap[k] / days
-      })
-
-      const ltMap: Record<string, number> = {}
-      let maxLt = 1
-      leadTimes.forEach(lt => {
-        const key = `${lt.source_node_id}__${lt.dest_node_id}`
-        const val = parseFloat(lt.lead_time_days || '1')
-        ltMap[key] = val
-        if (val > maxLt) maxLt = val
-      })
-
-      const normMap: Record<string, number> = {}
-      norms.forEach(n => {
-        normMap[`${n.node_id}__${n.sku}`] = parseFloat(n.min_doh || '0')
-      })
-
-      const stockMap: Record<string, number> = {}
-      inventory.forEach(inv => {
-        stockMap[`${inv.node_id}__${inv.sku}`] = parseFloat(inv.current_stock || '0')
-      })
-
-      const allSkus = new Set<string>()
-      const allNodes = new Set<string>()
-      inventory.forEach(inv => { allSkus.add(inv.sku); allNodes.add(inv.node_id) })
-
-      let maxDailyDemand = 1
-      Object.values(avgDemand).forEach(v => { if (v > maxDailyDemand) maxDailyDemand = v })
-
-      interface Shortfall { node_id: string; sku: string; projected_doh: number; norm_doh: number; shortfall_qty: number; avg_daily: number; current_stock: number }
-      const shortfalls: Shortfall[] = []
-
-      allNodes.forEach(nodeId => {
-        allSkus.forEach(sku => {
-          const key = `${nodeId}__${sku}`
-          const stock = stockMap[key] ?? 0
-          const daily = avgDemand[key] ?? 0
-          if (daily <= 0) return
-          const normDoh = normMap[key] ?? 0
-          if (normDoh <= 0) return
-          let minLt = 1
-          leadTimes.forEach(lt => {
-            if (lt.dest_node_id === nodeId) {
-              minLt = Math.max(1, parseFloat(lt.lead_time_days || '1'))
-            }
-          })
-          const projectedInv = stock - (daily * minLt)
-          const projectedDoh = projectedInv / daily
-          if (projectedDoh < normDoh) {
-            const shortfallQty = Math.ceil((normDoh - projectedDoh) * daily)
-            shortfalls.push({ node_id: nodeId, sku, projected_doh: projectedDoh, norm_doh: normDoh, shortfall_qty: shortfallQty, avg_daily: daily, current_stock: stock })
-          }
-        })
-      })
-
-      // Generate recommendations
-      interface Rec {
-        rank: number; sku: string; source_node: string; dest_node: string
-        source_node_name: string; dest_node_name: string; transfer_qty: number
-        dispatch_date: string; arrival_date: string; priority_score: number
-        dest_projected_doh_before: number; dest_projected_doh_after: number
-        source_doh_after_transfer: number; reasoning: string; status: string
+      const inputs: ParsedInputs = {
+        clusters: parsed['cluster_definition'] as ClusterRow[],
+        inventory: parsed['inventory_snapshot'] as InventoryRow[],
+        norms: parsed['holding_norms'] as NormRow[],
+        forecast: parsed['demand_forecast'] as ForecastRow[],
+        leadTimes: parsed['lead_times'] as LeadTimeRow[],
       }
-      const recs: Rec[] = []
-      const localExceptions: { exception_type: string; sku: string; node: string; description: string; severity: string }[] = []
+      const { recommendations: top50, exceptions: localExceptions } = rebalance(inputs)
 
-      shortfalls.forEach(sf => {
-        let bestSource: string | null = null
-        let bestLt = Infinity
-        let bestSurplus = 0
-
-        allNodes.forEach(srcNode => {
-          if (srcNode === sf.node_id) return
-          const srcKey = `${srcNode}__${sf.sku}`
-          const srcStock = stockMap[srcKey] ?? 0
-          const srcDaily = avgDemand[srcKey] ?? 0
-          const srcNorm = normMap[srcKey] ?? 0
-          const ltKey = `${srcNode}__${sf.node_id}`
-          const lt = ltMap[ltKey]
-          if (lt === undefined) return
-          const srcSurplus = srcStock - (srcDaily * srcNorm)
-          if (srcSurplus <= 0) return
-          const postTransferDoh = srcDaily > 0 ? (srcStock - Math.min(sf.shortfall_qty, srcSurplus)) / srcDaily : 999
-          if (postTransferDoh < srcNorm) return
-          if (lt < bestLt || (lt === bestLt && srcSurplus > bestSurplus)) {
-            bestSource = srcNode
-            bestLt = lt
-            bestSurplus = srcSurplus
-          }
-        })
-
-        if (!bestSource) {
-          localExceptions.push({ exception_type: 'no_feasible_source', sku: sf.sku, node: sf.node_id, description: `No feasible source for ${sf.sku} at node ${sf.node_id}. Projected DOH: ${sf.projected_doh.toFixed(1)}`, severity: sf.projected_doh < 1 ? 'critical' : 'high' })
-          if (sf.projected_doh < 1) {
-            localExceptions.push({ exception_type: 'high_risk_sku', sku: sf.sku, node: sf.node_id, description: `Projected DOH < 1.0 (${sf.projected_doh.toFixed(2)}) for ${sf.sku} at ${sf.node_id}`, severity: 'critical' })
-          }
-          return
-        }
-
-        const transferQty = Math.max(10, Math.min(sf.shortfall_qty, bestSurplus))
-        const srcDaily = avgDemand[`${bestSource}__${sf.sku}`] ?? 1
-        const srcStock = stockMap[`${bestSource}__${sf.sku}`] ?? 0
-        const srcDohAfter = srcDaily > 0 ? (srcStock - transferQty) / srcDaily : 999
-        const destDohBefore = sf.projected_doh
-        const destDohAfter = sf.avg_daily > 0 ? (sf.current_stock + transferQty) / sf.avg_daily : 999
-
-        const shortfallSeverity = Math.max(0, (sf.norm_doh - sf.projected_doh) / sf.norm_doh) * 100
-        const demandVelocity = (sf.avg_daily / maxDailyDemand) * 100
-        const ltPenalty = (bestLt / maxLt) * 100
-        const priorityScore = Math.round((shortfallSeverity * 0.5) + (demandVelocity * 0.3) - (ltPenalty * 0.2))
-
-        const today = new Date()
-        const dispatch = new Date(today)
-        dispatch.setDate(dispatch.getDate() + 1)
-        const arrival = new Date(dispatch)
-        arrival.setDate(arrival.getDate() + bestLt)
-
-        const srcDemandKey = `${bestSource}__${sf.sku}`
-        const destDemandKey = `${sf.node_id}__${sf.sku}`
-        recs.push({
-          rank: 0, sku: sf.sku, source_node: bestSource, dest_node: sf.node_id,
-          source_node_name: clusterMap[bestSource]?.node_name || bestSource,
-          dest_node_name: clusterMap[sf.node_id]?.node_name || sf.node_id,
-          transfer_qty: transferQty, dispatch_date: dispatch.toISOString().split('T')[0],
-          arrival_date: arrival.toISOString().split('T')[0], priority_score: priorityScore,
-          dest_projected_doh_before: Math.round(destDohBefore * 10) / 10,
-          dest_projected_doh_after: Math.round(destDohAfter * 10) / 10,
-          source_doh_after_transfer: Math.round(srcDohAfter * 10) / 10,
-          source_current_stock: stockMap[srcDemandKey] ?? 0,
-          dest_current_stock: stockMap[destDemandKey] ?? 0,
-          source_forecast_qty: demandMap[srcDemandKey] ?? 0,
-          dest_forecast_qty: demandMap[destDemandKey] ?? 0,
-          reasoning: '', status: 'pending',
-        })
-
-        if (sf.projected_doh < 1) {
-          localExceptions.push({ exception_type: 'high_risk_sku', sku: sf.sku, node: sf.node_id, description: `Projected DOH < 1.0 (${sf.projected_doh.toFixed(2)}) for ${sf.sku} at ${sf.node_id}`, severity: 'critical' })
-        }
-      })
-
-      // Check circular risk
-      const transferPairs = new Set<string>()
-      recs.forEach(r => {
-        const fwd = `${r.source_node}__${r.dest_node}__${r.sku}`
-        const rev = `${r.dest_node}__${r.source_node}__${r.sku}`
-        if (transferPairs.has(rev)) {
-          localExceptions.push({ exception_type: 'circular_risk', sku: r.sku, node: `${r.source_node}->${r.dest_node}`, description: `Circular transfer detected for ${r.sku} between ${r.source_node} and ${r.dest_node}`, severity: 'medium' })
-        }
-        transferPairs.add(fwd)
-      })
-
-      // Sort and rank top 50
-      recs.sort((a, b) => b.priority_score - a.priority_score)
-      const top50 = recs.slice(0, 50)
-      top50.forEach((r, i) => { r.rank = i + 1 })
-
-      // *** SAVE TO DB FIRST (before agent reasoning) ***
       setGenStep(3)
       setGenProgress('Saving to database...')
 
@@ -329,27 +148,18 @@ export default function DashboardSection({
       const recsData = await recsRes.json()
       const savedRecs = Array.isArray(recsData?.data) ? recsData.data : []
 
-      const SUGGESTED_ACTIONS: Record<string, string> = {
-        no_feasible_source: 'Trigger emergency procurement or inter-cluster transfer.',
-        high_risk_sku: 'Expedite transfer and consider air freight.',
-        circular_risk: 'Review transfer logic to eliminate circular dependency.',
-        invalid_transfer: 'Review source/destination assignment.',
-      }
-
-      // Save exceptions to DB
       if (localExceptions.length > 0) {
         await fetch('/api/exceptions', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'include',
-          body: JSON.stringify(localExceptions.map(ex => ({ ...ex, run_id: runId, suggested_action: SUGGESTED_ACTIONS[ex.exception_type] || 'Review and resolve.' }))),
+          body: JSON.stringify(localExceptions.map(ex => ({ ...ex, run_id: runId }))),
         })
       }
 
-      // Set state immediately so user can see results
       setCurrentRunId(runId)
       setRecommendations(savedRecs)
-      setExceptions(localExceptions.map((ex, i) => ({ ...ex, _id: `temp_${i}`, run_id: runId, suggested_action: SUGGESTED_ACTIONS[ex.exception_type] || 'Review and resolve.' })))
+      setExceptions(localExceptions.map((ex, i) => ({ ...ex, _id: `temp_${i}`, run_id: runId })))
       await loadRuns()
 
       setGenStep(5)

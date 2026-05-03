@@ -45,6 +45,27 @@ const EXCEPTION_SYSTEM_PROMPT =
   '4. Valid severity values: critical, high, medium, low.\n' +
   '5. If no exceptions are found, return {"exceptions": []}.'
 
+const WHY_NOT_SCHEMA = '{"explanations":[{"node_id":"N02","node_name":"Delhi DC","rejection_reason":"worse_lead_time","explanation":"1-2 sentences with numbers."}]}'
+
+const WHY_NOT_SYSTEM_PROMPT =
+  'You are a senior supply chain analyst explaining sourcing decisions.\n' +
+  '\n' +
+  'Your task: Given a CHOSEN transfer source and a list of REJECTED candidate sources, explain in plain business language why each rejected candidate was passed over. Use the actual numbers provided. Speak comparatively against the chosen source where relevant.\n' +
+  '\n' +
+  'CRITICAL RULES:\n' +
+  '1. Respond ONLY with a valid JSON object. No markdown, no text outside the JSON.\n' +
+  '2. Use this EXACT structure: ' + WHY_NOT_SCHEMA + '\n' +
+  '3. Every rejected candidate in the input MUST have one matching entry in the output array (same node_id and rejection_reason).\n' +
+  '4. Each explanation must be 1-2 sentences and reference specific numbers (lead time in days, surplus in units, current stock).\n' +
+  '5. Rejection reason codes mean:\n' +
+  '   - no_lead_time: no transport lane defined from this source to the destination.\n' +
+  '   - no_surplus: source had no excess inventory above its own minimum holding norm.\n' +
+  '   - below_norm_after_transfer: source had surplus, but transferring would drop it below its own minimum holding norm.\n' +
+  '   - worse_lead_time: viable candidate, but a faster-lane source was preferred.\n' +
+  '   - smaller_surplus: viable, same lead time as the chosen source, but had less surplus.\n' +
+  '6. Translate the rejection_reason into business language. Do NOT echo the raw code in the explanation text.\n' +
+  '7. If no rejected candidates are provided, return {"explanations": []}.'
+
 function normalizeResponse(parsed: any) {
   if (parsed && typeof parsed === 'object' && parsed.success === false && parsed.data === null) {
     return {
@@ -75,7 +96,7 @@ function normalizeResponse(parsed: any) {
     }
   }
 
-  if ('recommendations' in parsed || 'exceptions' in parsed) {
+  if ('recommendations' in parsed || 'exceptions' in parsed || 'explanations' in parsed) {
     return {
       status: 'success' as const,
       result: parsed,
@@ -126,7 +147,10 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    const systemPrompt = agent_id === 'exception-analysis' ? EXCEPTION_SYSTEM_PROMPT : REASONING_SYSTEM_PROMPT
+    const systemPrompt =
+      agent_id === 'exception-analysis' ? EXCEPTION_SYSTEM_PROMPT :
+      agent_id === 'why-not-source' ? WHY_NOT_SYSTEM_PROMPT :
+      REASONING_SYSTEM_PROMPT
 
     const response = await openai.chat.completions.create({
       model: model || 'anthropic/claude-3.5-haiku',

@@ -10,12 +10,16 @@ const RecommendationSchema = new mongoose.Schema({
   dest_node: { type: String, default: '' },
   source_node_name: { type: String, default: '' },
   dest_node_name: { type: String, default: '' },
+  source_cluster_id: { type: String, default: '' },
+  dest_cluster_id: { type: String, default: '' },
+  // '' kept in enum for backward-compat with documents created before transfer_type was added.
+  transfer_type: { type: String, enum: ['intra-cluster', 'inter-cluster', ''], default: '' },
   transfer_qty: { type: Number, default: 0 },
   dispatch_date: { type: String, default: '' },
   arrival_date: { type: String, default: '' },
   priority_score: { type: Number, default: 0 },
   reasoning: { type: String, default: '' },
-  status: { type: String, default: 'pending' },
+  status: { type: String, enum: ['pending', 'approved', 'rejected'], default: 'pending' },
   rank: { type: Number, default: 0 },
   dest_projected_doh_before: { type: Number, default: 0 },
   dest_projected_doh_after: { type: Number, default: 0 },
@@ -24,6 +28,7 @@ const RecommendationSchema = new mongoose.Schema({
   dest_current_stock: { type: Number, default: 0 },
   source_forecast_qty: { type: Number, default: 0 },
   dest_forecast_qty: { type: Number, default: 0 },
+  rejected_sources: { type: [mongoose.Schema.Types.Mixed], default: [] },
 })
 
 export default async function getRecommendationModel() {

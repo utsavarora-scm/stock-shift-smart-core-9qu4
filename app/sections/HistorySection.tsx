@@ -5,7 +5,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { Clock, Eye } from 'lucide-react'
+import { Clock, Eye, ArrowLeftRight } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 
 interface RunRecord {
@@ -21,9 +21,10 @@ interface HistoryProps {
   runs: RunRecord[]
   loading: boolean
   onViewRun: (runId: string) => void
+  onCompareRun?: (runId: string) => void
 }
 
-export default function HistorySection({ runs, loading, onViewRun }: HistoryProps) {
+export default function HistorySection({ runs, loading, onViewRun, onCompareRun }: HistoryProps) {
   const safeRuns = Array.isArray(runs) ? runs : []
 
   return (
@@ -72,9 +73,16 @@ export default function HistorySection({ runs, loading, onViewRun }: HistoryProp
                         <Badge className={`text-[10px] rounded-sm ${run.status === 'completed' ? 'bg-green-100 text-green-800' : 'bg-gray-100 text-gray-800'}`}>{run.status}</Badge>
                       </TableCell>
                       <TableCell className="text-right">
-                        <Button size="sm" variant="ghost" className="h-6 text-xs rounded-sm" onClick={() => onViewRun(run._id)}>
-                          <Eye className="w-3 h-3 mr-1" />View
-                        </Button>
+                        <div className="flex items-center justify-end gap-1">
+                          <Button size="sm" variant="ghost" className="h-6 text-xs rounded-sm" onClick={() => onViewRun(run._id)}>
+                            <Eye className="w-3 h-3 mr-1" />View
+                          </Button>
+                          {onCompareRun && (
+                            <Button size="sm" variant="ghost" className="h-6 text-xs rounded-sm" onClick={() => onCompareRun(run._id)}>
+                              <ArrowLeftRight className="w-3 h-3 mr-1" />Compare
+                            </Button>
+                          )}
+                        </div>
                       </TableCell>
                     </TableRow>
                   )

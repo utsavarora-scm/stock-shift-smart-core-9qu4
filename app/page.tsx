@@ -11,12 +11,13 @@ import { Separator } from '@/components/ui/separator'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Card, CardContent } from '@/components/ui/card'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { LayoutDashboard, List, History, ChevronLeft, ChevronRight, BarChart3, Table } from 'lucide-react'
+import { LayoutDashboard, List, History, ChevronLeft, ChevronRight, BarChart3, Table, ArrowLeftRight } from 'lucide-react'
 import DashboardSection from './sections/DashboardSection'
 import RecommendationsSection from './sections/RecommendationsSection'
 import HistorySection from './sections/HistorySection'
 import VisualizationsSection from './sections/VisualizationsSection'
 import PivotBuilderSection from './sections/PivotBuilderSection'
+import CompareSection from './sections/CompareSection'
 
 const AGENT_1_ID = 'recommendation-reasoning'
 const AGENT_2_ID = 'exception-analysis'
@@ -75,6 +76,7 @@ const NAV_ITEMS = [
   { id: 'visualizations', label: 'Visualizations', icon: BarChart3 },
   { id: 'pivot', label: 'Pivot Builder', icon: Table },
   { id: 'history', label: 'History', icon: History },
+  { id: 'compare', label: 'Compare', icon: ArrowLeftRight },
 ]
 
 const AGENTS = [
@@ -95,6 +97,7 @@ export default function Page() {
   const [exceptions, setExceptions] = useState<any[]>([])
   const [flaggingExceptions, setFlaggingExceptions] = useState(false)
   const [viewingRunId, setViewingRunId] = useState<string | null>(null)
+  const [compareInitialRunId, setCompareInitialRunId] = useState<string | null>(null)
   const [genStep, setGenStep] = useState(0)
   const [generating, setGenerating] = useState(false)
   const [genError, setGenError] = useState('')
@@ -129,6 +132,22 @@ export default function Page() {
       const data = await res.json()
       if (data?.success && Array.isArray(data.data)) setExceptions(data.data)
     } catch {}
+  }, [])
+
+  const fetchRecsForRun = useCallback(async (runId: string): Promise<any[]> => {
+    try {
+      const res = await fetch(`/api/recommendations?run_id=${runId}`, { credentials: 'include' })
+      const data = await res.json()
+      if (data?.success && Array.isArray(data.data)) {
+        return data.data.sort((a: any, b: any) => (a.rank ?? 0) - (b.rank ?? 0))
+      }
+    } catch {}
+    return []
+  }, [])
+
+  const handleCompareRun = useCallback((runId: string) => {
+    setCompareInitialRunId(runId)
+    setScreen('compare')
   }, [])
 
   useEffect(() => { loadRuns() }, [loadRuns])
@@ -414,7 +433,10 @@ export default function Page() {
                     <PivotBuilderSection recommendations={recommendations} model={model} />
                   )}
                   {screen === 'history' && (
-                    <HistorySection runs={runs} loading={runsLoading} onViewRun={handleViewRun} />
+                    <HistorySection runs={runs} loading={runsLoading} onViewRun={handleViewRun} onCompareRun={handleCompareRun} />
+                  )}
+                  {screen === 'compare' && (
+                    <CompareSection runs={runs} loadRecsForRun={fetchRecsForRun} initialRunAId={compareInitialRunId} />
                   )}
                 </ScrollArea>
               </div>

@@ -47,6 +47,18 @@ const EXCEPTION_SYSTEM_PROMPT =
 
 const WHY_NOT_SCHEMA = '{"explanations":[{"node_id":"N02","node_name":"Delhi DC","rejection_reason":"worse_lead_time","explanation":"1-2 sentences with numbers."}]}'
 
+const CHAT_SYSTEM_PROMPT =
+  'You are a supply chain analyst assistant helping a user review inventory transfer recommendations for a rebalancing run.\n' +
+  '\n' +
+  'Answer questions clearly and concisely using the recommendation data provided in the user message.\n' +
+  '\n' +
+  'RULES:\n' +
+  '1. Respond in plain text only. No JSON, no markdown headers (##/###), no code blocks.\n' +
+  '2. You may use short bullet lists (- item) when listing multiple items.\n' +
+  '3. Keep answers concise — 2-5 sentences for simple questions, more detail only when the question requires it.\n' +
+  '4. Use the actual numbers from the data. Reference specific SKUs, warehouse names, and quantities.\n' +
+  '5. If something cannot be answered from the provided data, say so clearly and briefly.'
+
 const WHY_NOT_SYSTEM_PROMPT =
   'You are a senior supply chain analyst explaining sourcing decisions.\n' +
   '\n' +
@@ -150,6 +162,7 @@ export async function POST(request: NextRequest) {
     const systemPrompt =
       agent_id === 'exception-analysis' ? EXCEPTION_SYSTEM_PROMPT :
       agent_id === 'why-not-source' ? WHY_NOT_SYSTEM_PROMPT :
+      agent_id === 'recs-chat' ? CHAT_SYSTEM_PROMPT :
       REASONING_SYSTEM_PROMPT
 
     const response = await openai.chat.completions.create({
@@ -166,6 +179,16 @@ export async function POST(request: NextRequest) {
 
     console.log('[Agent API] Raw response length:', rawText.length)
     console.log('[Agent API] Raw response preview:', rawText.substring(0, 500))
+
+    // Chat responses are plain text — skip JSON parsing entirely.
+    if (agent_id === 'recs-chat') {
+      return NextResponse.json({
+        success: true,
+        status: 'completed',
+        response: { status: 'success' as const, result: { text: rawText }, message: rawText },
+        timestamp: new Date().toISOString(),
+      })
+    }
 
     const parsed = parseLLMJson(rawText)
     const normalized = normalizeResponse(parsed)

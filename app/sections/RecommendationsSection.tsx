@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState, useMemo } from 'react'
+import React, { useState, useMemo, useRef, useEffect } from 'react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -9,7 +9,7 @@ import { ScrollArea } from '@/components/ui/scroll-area'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { Loader2, ChevronDown, ChevronUp, ArrowRight, AlertTriangle, Search, CheckCircle2, XCircle, Filter, HelpCircle } from 'lucide-react'
+import { Loader2, ChevronDown, ChevronUp, ArrowRight, AlertTriangle, Search, CheckCircle2, XCircle, Filter, HelpCircle, MessageSquare, X, Send } from 'lucide-react'
 import { callAIAgent } from '@/lib/aiAgent'
 
 interface Recommendation {
@@ -106,6 +106,54 @@ export default function RecommendationsSection({ recommendations, exceptions, ru
   const [statusFilter, setStatusFilter] = useState('all')
   const [transferTypeFilter, setTransferTypeFilter] = useState<TransferTypeFilter>('all')
   const [showExceptions, setShowExceptions] = useState(false)
+
+  const [chatOpen, setChatOpen] = useState(false)
+  const [chatMessages, setChatMessages] = useState<{ role: 'user' | 'assistant'; content: string }[]>([])
+  const [chatInput, setChatInput] = useState('')
+  const [chatLoading, setChatLoading] = useState(false)
+  const chatPanelRef = useRef<HTMLDivElement>(null)
+  const chatEndRef = useRef<HTMLDivElement>(null)
+
+  // Scroll to panel when it opens
+  useEffect(() => {
+    if (chatOpen) setTimeout(() => chatPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50)
+  }, [chatOpen])
+
+  // Scroll to latest message inside the panel
+  useEffect(() => { chatEndRef.current?.scrollIntoView({ behavior: 'smooth' }) }, [chatMessages])
+
+  const handleChatSend = async () => {
+    const msg = chatInput.trim()
+    if (!msg || chatLoading) return
+    setChatInput('')
+    setChatMessages(prev => [...prev, { role: 'user', content: msg }])
+    setChatLoading(true)
+
+    try {
+      const context = recommendations.map((r: any) => ({
+        rank: r.rank, sku: r.sku, from: r.source_node_name, to: r.dest_node_name,
+        qty: r.transfer_qty, score: r.priority_score, status: r.status,
+        doh_before: r.dest_projected_doh_before, doh_after: r.dest_projected_doh_after,
+        src_doh_after: r.source_doh_after_transfer, type: r.transfer_type || 'untagged',
+      }))
+
+      const history = chatMessages.map(m => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content}`).join('\n')
+
+      const prompt =
+        `=== ${context.length} TRANSFER RECOMMENDATIONS ===\n` +
+        JSON.stringify(context) +
+        (history ? `\n\n=== PRIOR CONVERSATION ===\n${history}` : '') +
+        `\n\nUser: ${msg}`
+
+      const result = await callAIAgent(prompt, 'recs-chat', { model })
+      const text = result?.response?.message || result?.response?.result?.text || 'No response received.'
+      setChatMessages(prev => [...prev, { role: 'assistant', content: text }])
+    } catch (e: any) {
+      setChatMessages(prev => [...prev, { role: 'assistant', content: `Error: ${e?.message || 'Request failed. Check console for details.'}` }])
+    } finally {
+      setChatLoading(false)
+    }
+  }
 
   const [whyNotRec, setWhyNotRec] = useState<Recommendation | null>(null)
   const [whyNotLoading, setWhyNotLoading] = useState(false)
@@ -234,6 +282,9 @@ export default function RecommendationsSection({ recommendations, exceptions, ru
                   <SelectItem value="rejected">Rejected</SelectItem>
                 </SelectContent>
               </Select>
+              <Button size="sm" variant={chatOpen ? 'secondary' : 'outline'} className="h-7 text-xs rounded-sm" onClick={() => setChatOpen(o => !o)}>
+                <MessageSquare className="w-3 h-3 mr-1" />Chat
+              </Button>
             </div>
           </div>
           <div className="flex items-center gap-1.5">
@@ -379,6 +430,79 @@ export default function RecommendationsSection({ recommendations, exceptions, ru
           </ScrollArea>
         </CardContent>
       </Card>
+
+      {chatOpen && (
+        <Card ref={chatPanelRef} className="border shadow-none rounded-sm">
+          <CardHeader className="pb-2 flex flex-row items-center justify-between">
+            <CardTitle className="text-sm font-semibold flex items-center gap-2">
+              <MessageSquare className="w-4 h-4" />Chat with Recommendations
+            </CardTitle>
+            <button onClick={() => setChatOpen(false)} className="text-muted-foreground hover:text-foreground">
+              <X className="w-4 h-4" />
+            </button>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {recommendations.length === 0 && (
+              <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-sm p-2">No recommendations loaded — load a run first.</p>
+            )}
+            {chatMessages.length === 0 ? (
+              <div className="space-y-2">
+                <p className="text-xs text-muted-foreground">Ask anything about the {recommendations.length} recommendations in this run.</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    'Which SKU has the highest total transfer volume?',
+                    'What are the most critical shortfalls?',
+                    'Show me all inter-cluster transfers',
+                    'Which destination needs stock most urgently?',
+                  ].map(q => (
+                    <button key={q} onClick={() => setChatInput(q)} className="text-[11px] px-2 py-1 rounded-sm border border-border text-muted-foreground hover:bg-muted hover:text-foreground transition-colors">
+                      {q}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <ScrollArea className="h-[280px]">
+                <div className="space-y-3 pr-2">
+                  {chatMessages.map((msg, i) => (
+                    <div key={i} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+                      <div className={`max-w-[80%] rounded-sm px-3 py-2 text-xs leading-relaxed whitespace-pre-wrap ${msg.role === 'user' ? 'bg-primary text-primary-foreground' : 'bg-muted text-foreground'}`}>
+                        {msg.content}
+                      </div>
+                    </div>
+                  ))}
+                  {chatLoading && (
+                    <div className="flex justify-start">
+                      <div className="bg-muted rounded-sm px-3 py-2 text-xs text-muted-foreground flex items-center gap-1.5">
+                        <Loader2 className="w-3 h-3 animate-spin" />Thinking...
+                      </div>
+                    </div>
+                  )}
+                  <div ref={chatEndRef} />
+                </div>
+              </ScrollArea>
+            )}
+            <div className="flex gap-2">
+              <Input
+                value={chatInput}
+                onChange={e => setChatInput(e.target.value)}
+                onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleChatSend() } }}
+                placeholder="Ask about these recommendations..."
+                className="h-8 text-xs rounded-sm flex-1"
+                disabled={chatLoading}
+              />
+              <Button size="sm" className="h-8 px-3 rounded-sm" onClick={handleChatSend} disabled={!chatInput.trim() || chatLoading}>
+                <Send className="w-3 h-3" />
+              </Button>
+            </div>
+            {chatMessages.length > 0 && (
+              <button onClick={() => setChatMessages([])} className="text-[10px] text-muted-foreground hover:text-foreground">
+                Clear conversation
+              </button>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       {!readOnly && (
         <div className="flex items-center gap-3">

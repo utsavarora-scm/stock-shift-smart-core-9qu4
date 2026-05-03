@@ -41,6 +41,10 @@ interface Recommendation {
   source_cluster_id?: string
   dest_cluster_id?: string
   rejected_sources?: any[]
+  // Stored at generation time for exact what-if re-weighting; absent on legacy runs.
+  shortfall_severity?: number
+  demand_velocity?: number
+  lt_penalty?: number
 }
 
 type TransferTypeFilter = 'all' | 'intra-cluster' | 'inter-cluster'
@@ -277,20 +281,30 @@ export default function RecommendationsSection({ recommendations, exceptions, ru
 
   const liveData = useMemo(() => {
     if (safeRecs.length === 0) return [] as Recommendation[]
+
+    // Legacy fallback helpers — only used when a rec predates stored component scores.
     const ltOf = (r: Recommendation): number => {
       const a = new Date(r.arrival_date).getTime()
       const d = new Date(r.dispatch_date).getTime()
       const days = (a - d) / 86400000
       return Math.max(1, isFinite(days) ? days : 1)
     }
-    const maxForecast = Math.max(1, ...safeRecs.map(r => Number(r.dest_forecast_qty) || 0))
-    const maxLt = Math.max(1, ...safeRecs.map(ltOf))
+    const legacyRecs = safeRecs.filter(r => r.shortfall_severity === undefined)
+    const maxForecast = Math.max(1, ...legacyRecs.map(r => Number(r.dest_forecast_qty) || 0))
+    const maxLt = Math.max(1, ...legacyRecs.map(ltOf))
 
     const withScores = safeRecs.map(r => {
-      const dohBefore = Number(r.dest_projected_doh_before) || 0
-      const shortfall_pct = Math.max(0, Math.min(100, (1 - dohBefore / TARGET_DOH) * 100))
-      const demand_pct = (Number(r.dest_forecast_qty || 0) / maxForecast) * 100
-      const lt_pct = (ltOf(r) / maxLt) * 100
+      // Use engine-stored component scores when available (exact); approximate for legacy recs.
+      const shortfall_pct = r.shortfall_severity !== undefined
+        ? r.shortfall_severity
+        : Math.max(0, Math.min(100, (1 - (Number(r.dest_projected_doh_before) || 0) / TARGET_DOH) * 100))
+      const demand_pct = r.demand_velocity !== undefined
+        ? r.demand_velocity
+        : (Number(r.dest_forecast_qty || 0) / maxForecast) * 100
+      const lt_pct = r.lt_penalty !== undefined
+        ? r.lt_penalty
+        : (ltOf(r) / maxLt) * 100
+
       const live_priority = Math.round(
         weights.shortfall * shortfall_pct +
         weights.demand * demand_pct -

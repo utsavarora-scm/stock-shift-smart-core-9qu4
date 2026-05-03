@@ -57,6 +57,10 @@ export interface Recommendation {
   rejected_sources: SourceCandidate[]
   reasoning: string
   status: RecommendationStatus
+  // Component scores stored at generation time so what-if re-weighting is exact.
+  shortfall_severity?: number
+  demand_velocity?: number
+  lt_penalty?: number
 }
 
 export type ExceptionType = 'no_feasible_source' | 'high_risk_sku' | 'invalid_transfer' | 'circular_risk'

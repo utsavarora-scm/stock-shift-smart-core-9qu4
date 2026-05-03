@@ -29,6 +29,9 @@ const RecommendationSchema = new mongoose.Schema({
   source_forecast_qty: { type: Number, default: 0 },
   dest_forecast_qty: { type: Number, default: 0 },
   rejected_sources: { type: [mongoose.Schema.Types.Mixed], default: [] },
+  shortfall_severity: { type: Number, default: 0 },
+  demand_velocity: { type: Number, default: 0 },
+  lt_penalty: { type: Number, default: 0 },
 })
 
 export default async function getRecommendationModel() {

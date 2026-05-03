@@ -196,6 +196,20 @@ export default function Page() {
     } catch {}
   }, [])
 
+  const handleBulkUpdateStatus = useCallback(async (ids: string[], status: string) => {
+    if (ids.length === 0) return
+    try {
+      await Promise.all(ids.map(id => fetch('/api/recommendations', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ id, status }),
+      })))
+      const idSet = new Set(ids)
+      setRecommendations(prev => prev.map(r => r._id && idSet.has(r._id) ? { ...r, status } : r))
+    } catch {}
+  }, [])
+
   const handleFlagExceptions = useCallback(async () => {
     if (!currentRunId) return
     setFlaggingExceptions(true)
@@ -424,7 +438,7 @@ export default function Page() {
                     />
                   )}
                   {screen === 'recommendations' && (
-                    <RecommendationsSection recommendations={recommendations} exceptions={exceptions} runId={currentRunId || ''} readOnly={!!viewingRunId} onUpdateStatus={handleUpdateStatus} onFlagExceptions={handleFlagExceptions} flaggingExceptions={flaggingExceptions} activeAgentId={activeAgentId} onGenerateReasoning={handleGenerateReasoning} model={model} />
+                    <RecommendationsSection recommendations={recommendations} exceptions={exceptions} runId={currentRunId || ''} readOnly={!!viewingRunId} onUpdateStatus={handleUpdateStatus} onBulkUpdateStatus={handleBulkUpdateStatus} onFlagExceptions={handleFlagExceptions} flaggingExceptions={flaggingExceptions} activeAgentId={activeAgentId} onGenerateReasoning={handleGenerateReasoning} model={model} />
                   )}
                   {screen === 'visualizations' && (
                     <VisualizationsSection recommendations={recommendations} exceptions={exceptions} />

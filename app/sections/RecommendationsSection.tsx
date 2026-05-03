@@ -9,7 +9,8 @@ import { ScrollArea } from '@/components/ui/scroll-area'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { Loader2, ChevronDown, ChevronUp, ArrowRight, AlertTriangle, Search, CheckCircle2, XCircle, Filter, HelpCircle, MessageSquare, X, Send } from 'lucide-react'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Loader2, ChevronDown, ChevronUp, ArrowRight, AlertTriangle, Search, CheckCircle2, XCircle, Filter, HelpCircle, MessageSquare, X, Send, Download } from 'lucide-react'
 import { callAIAgent } from '@/lib/aiAgent'
 
 interface Recommendation {
@@ -56,6 +57,7 @@ interface RecommendationsProps {
   runId: string
   readOnly?: boolean
   onUpdateStatus: (id: string, status: string) => void
+  onBulkUpdateStatus?: (ids: string[], status: string) => Promise<void> | void
   onFlagExceptions: () => void
   flaggingExceptions: boolean
   activeAgentId: string | null
@@ -97,7 +99,7 @@ function readableReason(code: string): string {
   }
 }
 
-export default function RecommendationsSection({ recommendations, exceptions, runId, readOnly, onUpdateStatus, onFlagExceptions, flaggingExceptions, activeAgentId, onGenerateReasoning, model }: RecommendationsProps) {
+export default function RecommendationsSection({ recommendations, exceptions, runId, readOnly, onUpdateStatus, onBulkUpdateStatus, onFlagExceptions, flaggingExceptions, activeAgentId, onGenerateReasoning, model }: RecommendationsProps) {
   const [expandedRow, setExpandedRow] = useState<string | null>(null)
   const [searchTerm, setSearchTerm] = useState('')
   const [generatingReasoning, setGeneratingReasoning] = useState<Set<string>>(new Set())
@@ -153,6 +155,52 @@ export default function RecommendationsSection({ recommendations, exceptions, ru
     } finally {
       setChatLoading(false)
     }
+  }
+
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
+
+  const toggleSelection = (id: string, checked: boolean) => {
+    setSelectedIds(prev => {
+      const next = new Set(prev)
+      if (checked) next.add(id)
+      else next.delete(id)
+      return next
+    })
+  }
+
+  const handleBulkUpdate = async (status: string) => {
+    const ids = Array.from(selectedIds)
+    if (ids.length === 0) return
+    if (onBulkUpdateStatus) {
+      await onBulkUpdateStatus(ids, status)
+    } else {
+      ids.forEach(id => onUpdateStatus(id, status))
+    }
+    setSelectedIds(new Set())
+  }
+
+  const handleExportCsv = (rows: Recommendation[], filenameSuffix: string) => {
+    const cols = [
+      'rank', 'sku', 'source_node', 'source_node_name', 'dest_node', 'dest_node_name',
+      'transfer_qty', 'transfer_type', 'dispatch_date', 'arrival_date', 'priority_score',
+      'dest_projected_doh_before', 'dest_projected_doh_after', 'source_doh_after_transfer', 'status',
+    ]
+    const escape = (v: any) => {
+      const s = v === null || v === undefined ? '' : String(v)
+      return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
+    }
+    const csv = [cols.join(',')]
+      .concat(rows.map(r => cols.map(c => escape((r as any)[c])).join(',')))
+      .join('\n')
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `transfers_${filenameSuffix}_${new Date().toISOString().split('T')[0]}.csv`
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
+    setTimeout(() => URL.revokeObjectURL(url), 100)
   }
 
   const [whyNotRec, setWhyNotRec] = useState<Recommendation | null>(null)
@@ -285,6 +333,9 @@ export default function RecommendationsSection({ recommendations, exceptions, ru
               <Button size="sm" variant={chatOpen ? 'secondary' : 'outline'} className="h-7 text-xs rounded-sm" onClick={() => setChatOpen(o => !o)}>
                 <MessageSquare className="w-3 h-3 mr-1" />Chat
               </Button>
+              <Button size="sm" variant="outline" className="h-7 text-xs rounded-sm" onClick={() => handleExportCsv(filtered, 'view')} disabled={filtered.length === 0}>
+                <Download className="w-3 h-3 mr-1" />Export ({filtered.length})
+              </Button>
             </div>
           </div>
           <div className="flex items-center gap-1.5">
@@ -305,12 +356,46 @@ export default function RecommendationsSection({ recommendations, exceptions, ru
               )
             })}
           </div>
+          {selectedIds.size > 0 && (
+            <div className="flex items-center gap-2 bg-primary/5 border border-primary/20 rounded-sm px-2 py-1.5">
+              <span className="text-xs font-medium">{selectedIds.size} selected</span>
+              <Button size="sm" className="h-6 text-xs rounded-sm bg-green-600 hover:bg-green-700" onClick={() => handleBulkUpdate('approved')}>
+                <CheckCircle2 className="w-3 h-3 mr-1" />Approve selected
+              </Button>
+              <Button size="sm" variant="destructive" className="h-6 text-xs rounded-sm" onClick={() => handleBulkUpdate('rejected')}>
+                <XCircle className="w-3 h-3 mr-1" />Reject selected
+              </Button>
+              <button onClick={() => setSelectedIds(new Set())} className="text-xs text-muted-foreground hover:text-foreground ml-auto">
+                Clear
+              </button>
+            </div>
+          )}
         </CardHeader>
         <CardContent className="p-0">
           <ScrollArea className="h-[400px]">
             <Table>
               <TableHeader>
                 <TableRow className="text-xs">
+                  <TableHead className="w-8">
+                    <Checkbox
+                      checked={
+                        filtered.length > 0 && filtered.every(r => r._id && selectedIds.has(r._id))
+                          ? true
+                          : filtered.some(r => r._id && selectedIds.has(r._id))
+                            ? 'indeterminate'
+                            : false
+                      }
+                      onCheckedChange={(checked) => {
+                        setSelectedIds(prev => {
+                          const next = new Set(prev)
+                          if (checked) filtered.forEach(r => { if (r._id) next.add(r._id) })
+                          else filtered.forEach(r => { if (r._id) next.delete(r._id) })
+                          return next
+                        })
+                      }}
+                      aria-label="Select all visible"
+                    />
+                  </TableHead>
                   <TableHead className="cursor-pointer w-12" onClick={() => toggleSort('rank')}>Rank<SortIcon field="rank" /></TableHead>
                   <TableHead className="cursor-pointer" onClick={() => toggleSort('sku')}>SKU<SortIcon field="sku" /></TableHead>
                   <TableHead>Source / Destination</TableHead>
@@ -325,7 +410,7 @@ export default function RecommendationsSection({ recommendations, exceptions, ru
               </TableHeader>
               <TableBody>
                 {filtered.length === 0 && (
-                  <TableRow><TableCell colSpan={10} className="text-center text-sm text-muted-foreground py-8">No recommendations found</TableCell></TableRow>
+                  <TableRow><TableCell colSpan={11} className="text-center text-sm text-muted-foreground py-8">No recommendations found</TableCell></TableRow>
                 )}
                 {filtered.map(rec => {
                   const id = rec._id || `${rec.rank}-${rec.sku}`
@@ -333,6 +418,14 @@ export default function RecommendationsSection({ recommendations, exceptions, ru
                   return (
                     <React.Fragment key={id}>
                       <TableRow className="text-xs cursor-pointer hover:bg-muted/50" onClick={() => setExpandedRow(isExpanded ? null : id)}>
+                        <TableCell onClick={(e) => e.stopPropagation()}>
+                          <Checkbox
+                            checked={rec._id ? selectedIds.has(rec._id) : false}
+                            onCheckedChange={(checked) => { if (rec._id) toggleSelection(rec._id, !!checked) }}
+                            disabled={!rec._id}
+                            aria-label={`Select rank ${rec.rank}`}
+                          />
+                        </TableCell>
                         <TableCell className="font-medium">{rec.rank}</TableCell>
                         <TableCell className="font-mono text-xs">{rec.sku}</TableCell>
                         <TableCell>
@@ -352,7 +445,7 @@ export default function RecommendationsSection({ recommendations, exceptions, ru
                       </TableRow>
                       {isExpanded && (
                         <TableRow>
-                          <TableCell colSpan={10} className="bg-muted/30 p-4">
+                          <TableCell colSpan={11} className="bg-muted/30 p-4">
                             <div className="space-y-3">
                               <div>
                                 <p className="text-xs font-semibold mb-1">Business Reasoning</p>

@@ -14,7 +14,9 @@ interface RunRecord {
   input_file_summary: string
   total_recommendations: number
   total_exceptions: number
+  total_insights?: number
   status: string
+  run_version?: string
 }
 
 interface HistoryProps {
@@ -43,7 +45,7 @@ export default function HistorySection({ runs, loading, onViewRun, onCompareRun 
                   <TableHead>Date</TableHead>
                   <TableHead>Input Summary</TableHead>
                   <TableHead className="text-right">Recommendations</TableHead>
-                  <TableHead className="text-right">Exceptions</TableHead>
+                  <TableHead className="text-right">Insights</TableHead>
                   <TableHead>Status</TableHead>
                   <TableHead className="text-right">Actions</TableHead>
                 </TableRow>
@@ -67,10 +69,13 @@ export default function HistorySection({ runs, loading, onViewRun, onCompareRun 
                       <TableCell className="max-w-[250px] truncate text-muted-foreground">{run.input_file_summary || '-'}</TableCell>
                       <TableCell className="text-right font-semibold">{run.total_recommendations}</TableCell>
                       <TableCell className="text-right">
-                        <span className={run.total_exceptions > 0 ? 'text-orange-600 font-semibold' : ''}>{run.total_exceptions}</span>
+                        <span className={(run.total_insights ?? run.total_exceptions) > 0 ? 'text-orange-600 font-semibold' : ''}>{run.total_insights ?? run.total_exceptions}</span>
                       </TableCell>
                       <TableCell>
-                        <Badge className={`text-[10px] rounded-sm ${run.status === 'completed' ? 'bg-green-100 text-green-800' : 'bg-gray-100 text-gray-800'}`}>{run.status}</Badge>
+                        <div className="flex items-center gap-1.5">
+                          <Badge className={`text-[10px] rounded-sm ${run.status === 'completed' ? 'bg-green-100 text-green-800' : 'bg-gray-100 text-gray-800'}`}>{run.status}</Badge>
+                          {run.run_version && <Badge variant="outline" className="text-[10px] rounded-sm">{run.run_version}</Badge>}
+                        </div>
                       </TableCell>
                       <TableCell className="text-right">
                         <div className="flex items-center justify-end gap-1">

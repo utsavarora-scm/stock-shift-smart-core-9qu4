@@ -11,13 +11,16 @@ import { Separator } from '@/components/ui/separator'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Card, CardContent } from '@/components/ui/card'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { LayoutDashboard, List, History, ChevronLeft, ChevronRight, BarChart3, Table, ArrowLeftRight } from 'lucide-react'
+import { LayoutDashboard, List, History, ChevronLeft, ChevronRight, BarChart3, Table, ArrowLeftRight, FlaskConical, Settings2, Activity } from 'lucide-react'
 import DashboardSection from './sections/DashboardSection'
 import RecommendationsSection from './sections/RecommendationsSection'
 import HistorySection from './sections/HistorySection'
 import VisualizationsSection from './sections/VisualizationsSection'
 import PivotBuilderSection from './sections/PivotBuilderSection'
 import CompareSection from './sections/CompareSection'
+import ScenariosSection from './sections/ScenariosSection'
+import OptimizedPlanSection from './sections/OptimizedPlanSection'
+import ControlTowerSection from './sections/ControlTowerSection'
 
 const AGENT_1_ID = 'recommendation-reasoning'
 const AGENT_2_ID = 'exception-analysis'
@@ -73,6 +76,9 @@ class ErrorBoundary extends React.Component<
 const NAV_ITEMS = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { id: 'recommendations', label: 'Recommendations', icon: List },
+  { id: 'scenarios', label: 'Scenarios', icon: FlaskConical },
+  { id: 'optimized', label: 'Optimized Plan', icon: Settings2 },
+  { id: 'control', label: 'Control Tower', icon: Activity },
   { id: 'visualizations', label: 'Visualizations', icon: BarChart3 },
   { id: 'pivot', label: 'Pivot Builder', icon: Table },
   { id: 'history', label: 'History', icon: History },
@@ -81,7 +87,7 @@ const NAV_ITEMS = [
 
 const AGENTS = [
   { id: AGENT_1_ID, name: 'Recommendation Reasoning', purpose: 'Generates business reasoning for transfers' },
-  { id: AGENT_2_ID, name: 'Exception Analysis', purpose: 'Classifies edge cases and exceptions' },
+  { id: AGENT_2_ID, name: 'Insight Analysis', purpose: 'Classifies edge cases and planning insights' },
 ]
 
 export default function Page() {
@@ -128,6 +134,12 @@ export default function Page() {
 
   const loadExceptions = useCallback(async (runId: string) => {
     try {
+      const insightsRes = await fetch(`/api/insights?run_id=${runId}`, { credentials: 'include' })
+      const insightsData = await insightsRes.json()
+      if (insightsData?.success && Array.isArray(insightsData.data) && insightsData.data.length > 0) {
+        setExceptions(insightsData.data)
+        return
+      }
       const res = await fetch(`/api/exceptions?run_id=${runId}`, { credentials: 'include' })
       const data = await res.json()
       if (data?.success && Array.isArray(data.data)) setExceptions(data.data)
@@ -149,6 +161,14 @@ export default function Page() {
     setCompareInitialRunId(runId)
     setScreen('compare')
   }, [])
+
+  const handleScenarioCreated = useCallback(async (runId: string) => {
+    setCurrentRunId(runId)
+    await loadRecommendations(runId)
+    await loadExceptions(runId)
+    await loadRuns()
+    setScreen('recommendations')
+  }, [loadRecommendations, loadExceptions, loadRuns])
 
   useEffect(() => { loadRuns() }, [loadRuns])
 
@@ -220,7 +240,7 @@ export default function Page() {
         transfer_qty: r.transfer_qty, dest_projected_doh_before: r.dest_projected_doh_before,
       })))
       const result = await callAIAgent(
-        `Analyze these inventory transfer recommendations for exceptions and edge cases:\n${recsPayload}`,
+        `Analyze these inventory transfer recommendations for planning insights and edge cases:\n${recsPayload}`,
         AGENT_2_ID,
         { model }
       )
@@ -232,6 +252,12 @@ export default function Page() {
             headers: { 'Content-Type': 'application/json' },
             credentials: 'include',
             body: JSON.stringify(agentExceptions.map((ex: any) => ({ ...ex, run_id: currentRunId }))),
+          })
+          await fetch('/api/insights', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify(agentExceptions.map((ex: any) => ({ ...ex, run_id: currentRunId, insight_type: ex.insight_type || ex.exception_type }))),
           })
           await loadExceptions(currentRunId)
         }
@@ -341,7 +367,7 @@ export default function Page() {
   const runSummary = {
     lastRunDate: runs[0]?.run_timestamp ? new Date(runs[0].run_timestamp).toLocaleDateString() : 'Never',
     recsGenerated: runs[0]?.total_recommendations ?? 0,
-    exceptionsFlagged: runs[0]?.total_exceptions ?? 0,
+    exceptionsFlagged: runs[0]?.total_insights ?? runs[0]?.total_exceptions ?? 0,
     runsThisWeek: runs.filter((r: any) => {
       const d = new Date(r.run_timestamp)
       const now = new Date()
@@ -411,7 +437,7 @@ export default function Page() {
                       </SelectContent>
                     </Select>
                     <Separator orientation="vertical" className="h-5" />
-                    <span className="text-xs text-muted-foreground">v1.0</span>
+                    <span className="text-xs text-muted-foreground">v2.0</span>
                   </div>
                 </div>
 
@@ -439,6 +465,15 @@ export default function Page() {
                   )}
                   {screen === 'recommendations' && (
                     <RecommendationsSection recommendations={recommendations} exceptions={exceptions} runId={currentRunId || ''} readOnly={!!viewingRunId} onUpdateStatus={handleUpdateStatus} onBulkUpdateStatus={handleBulkUpdateStatus} onFlagExceptions={handleFlagExceptions} flaggingExceptions={flaggingExceptions} activeAgentId={activeAgentId} onGenerateReasoning={handleGenerateReasoning} model={model} />
+                  )}
+                  {screen === 'scenarios' && (
+                    <ScenariosSection currentRunId={currentRunId} recommendations={recommendations} onScenarioCreated={handleScenarioCreated} />
+                  )}
+                  {screen === 'optimized' && (
+                    <OptimizedPlanSection currentRunId={currentRunId} recommendations={recommendations} onPlanBuilt={loadRuns} />
+                  )}
+                  {screen === 'control' && (
+                    <ControlTowerSection currentRunId={currentRunId} recommendations={recommendations} insights={exceptions} />
                   )}
                   {screen === 'visualizations' && (
                     <VisualizationsSection recommendations={recommendations} exceptions={exceptions} />

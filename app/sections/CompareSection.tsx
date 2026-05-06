@@ -113,7 +113,7 @@ export default function CompareSection({ runs, loadRecsForRun, initialRunAId }: 
   // Sync initial pre-selection from HistorySection
   useEffect(() => {
     if (initialRunAId && initialRunAId !== runAId) setRunAId(initialRunAId)
-  }, [initialRunAId])
+  }, [initialRunAId, runAId])
 
   const fetchA = useCallback(async (id: string) => {
     setLoadingA(true)

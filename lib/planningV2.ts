@@ -1,0 +1,704 @@
+import type {
+  AdvancedRawInputs,
+  AdjustmentScopeType,
+  CandidateActionType,
+  CategoryMixConstraintRow,
+  InTransitTransferRow,
+  LaneOverrideRow,
+  NormalizedAdjustmentAssumption,
+  NormalizedCategoryMixConstraint,
+  NormalizedInTransitTransfer,
+  NormalizedLaneOverride,
+  NormalizedScheduledPo,
+  NormalizedSkuEconomics,
+  NormalizedWarehouseCapacity,
+  ParsedInputs,
+  PlanningInputV2,
+  RebalanceException,
+  Recommendation,
+  RecommendationCandidate,
+  ScheduledPoRow,
+  SkuEconomicsRow,
+  ValidationIssue,
+  WarehouseCapacityRow,
+} from './types'
+
+const OPEN_STATUSES = new Set(['', 'open', 'scheduled', 'confirmed', 'in_transit', 'released'])
+const DEFAULT_INTRA_COST = 4
+const DEFAULT_INTER_COST = 8
+
+function blankToUndefined(value: unknown): string | undefined {
+  const s = String(value ?? '').trim()
+  return s === '' ? undefined : s
+}
+
+function parseNumber(value: unknown): number | undefined {
+  const s = blankToUndefined(value)
+  if (s === undefined) return undefined
+  const n = Number(s)
+  return Number.isFinite(n) ? n : undefined
+}
+
+function parseBool(value: unknown): boolean | undefined {
+  const s = blankToUndefined(value)?.toLowerCase()
+  if (s === undefined) return undefined
+  if (['true', 'yes', 'y', '1'].includes(s)) return true
+  if (['false', 'no', 'n', '0'].includes(s)) return false
+  return undefined
+}
+
+function normalizeDate(value: unknown): string | undefined {
+  const s = blankToUndefined(value)
+  if (!s) return undefined
+  const d = new Date(s)
+  return Number.isNaN(d.getTime()) ? undefined : d.toISOString().split('T')[0]
+}
+
+function issue(level: ValidationIssue['level'], file: string, message: string, row?: number, field?: string): ValidationIssue {
+  return { level, file, row, field, message }
+}
+
+function deriveScope(row: { node_id?: string; sku?: string; category?: string; scope_type?: string }): AdjustmentScopeType {
+  const explicit = blankToUndefined(row.scope_type)?.toLowerCase() as AdjustmentScopeType | undefined
+  if (explicit && ['global', 'node', 'sku', 'category', 'node_sku', 'node_category'].includes(explicit)) return explicit
+  if (row.node_id && row.sku) return 'node_sku'
+  if (row.node_id && row.category) return 'node_category'
+  if (row.sku) return 'sku'
+  if (row.category) return 'category'
+  if (row.node_id) return 'node'
+  return 'global'
+}
+
+function hashString(input: string): string {
+  let h1 = 0xdeadbeef
+  let h2 = 0x41c6ce57
+  for (let i = 0; i < input.length; i++) {
+    const ch = input.charCodeAt(i)
+    h1 = Math.imul(h1 ^ ch, 2654435761)
+    h2 = Math.imul(h2 ^ ch, 1597334677)
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)
+}
+
+export function stableUid(prefix: string, parts: Array<string | number | undefined | null>): string {
+  return `${prefix}_${hashString(parts.map(p => String(p ?? '')).join('|'))}`
+}
+
+function normalizeScheduledPos(rows: ScheduledPoRow[] = [], issues: ValidationIssue[]): NormalizedScheduledPo[] {
+  return rows.flatMap((row, idx) => {
+    const r = idx + 2
+    const qty = parseNumber(row.qty)
+    const date = normalizeDate(row.appointment_date)
+    const missing = ['po_id', 'node_id', 'sku'].filter(k => !blankToUndefined((row as any)[k]))
+    if (missing.length > 0 || qty === undefined || !date) {
+      issues.push(issue('error', 'scheduled_pos.csv', `Row skipped. Missing or invalid required fields: ${missing.concat(qty === undefined ? ['qty'] : [], !date ? ['appointment_date'] : []).join(', ')}`, r))
+      return []
+    }
+    const expediteEligible = parseBool(row.expedite_eligible) ?? false
+    const expediteLeadDays = parseNumber(row.expedite_lead_days)
+    const expediteCost = parseNumber(row.expedite_cost_per_unit)
+    if (expediteEligible && expediteLeadDays === undefined) {
+      issues.push(issue('insight', 'scheduled_pos.csv', `PO ${row.po_id} is expedite eligible but expedite_lead_days is blank; expedite alternative disabled.`, r, 'expedite_lead_days'))
+    }
+    if (expediteEligible && expediteLeadDays !== undefined && expediteCost === undefined) {
+      issues.push(issue('warning', 'scheduled_pos.csv', `PO ${row.po_id} expedite cost is blank; net benefit will be unavailable for that expedite option.`, r, 'expedite_cost_per_unit'))
+    }
+    return [{
+      po_id: row.po_id.trim(),
+      node_id: row.node_id.trim(),
+      sku: row.sku.trim(),
+      qty,
+      appointment_date: date,
+      vendor_id: blankToUndefined(row.vendor_id),
+      status: blankToUndefined(row.status)?.toLowerCase() || 'open',
+      expedite_eligible: expediteEligible,
+      expedite_lead_days: expediteLeadDays,
+      expedite_cost_per_unit: expediteCost,
+    }]
+  })
+}
+
+function normalizeInTransit(rows: InTransitTransferRow[] = [], issues: ValidationIssue[], matchedPlanLineUids: Set<string>): NormalizedInTransitTransfer[] {
+  return rows.flatMap((row, idx) => {
+    const r = idx + 2
+    const qty = parseNumber(row.qty)
+    const date = normalizeDate(row.expected_arrival_date)
+    const missing = ['transfer_id', 'dest_node_id', 'sku'].filter(k => !blankToUndefined((row as any)[k]))
+    if (missing.length > 0 || qty === undefined || !date) {
+      issues.push(issue('error', 'in_transit_transfers.csv', `Row skipped. Missing or invalid required fields: ${missing.concat(qty === undefined ? ['qty'] : [], !date ? ['expected_arrival_date'] : []).join(', ')}`, r))
+      return []
+    }
+    const linked = blankToUndefined(row.linked_plan_line_uid)
+    let linkStatus: NormalizedInTransitTransfer['link_status'] = 'unlinked'
+    if (linked) {
+      linkStatus = matchedPlanLineUids.has(linked) ? 'matched' : 'unmatched'
+      if (linkStatus === 'unmatched') {
+        issues.push(issue('insight', 'in_transit_transfers.csv', `linked_plan_line_uid ${linked} did not match any optimized plan line; transfer still counts as inbound supply.`, r, 'linked_plan_line_uid'))
+      }
+    }
+    return [{
+      transfer_id: row.transfer_id.trim(),
+      source_node_id: blankToUndefined(row.source_node_id),
+      dest_node_id: row.dest_node_id.trim(),
+      sku: row.sku.trim(),
+      qty,
+      expected_arrival_date: date,
+      status: blankToUndefined(row.status)?.toLowerCase() || 'in_transit',
+      linked_plan_line_uid: linked,
+      link_status: linkStatus,
+    }]
+  })
+}
+
+function normalizeAdjustments(rows: any[] = [], issues: ValidationIssue[]): NormalizedAdjustmentAssumption[] {
+  return rows.flatMap((row, idx) => {
+    const r = idx + 2
+    const normalized: NormalizedAdjustmentAssumption = {
+      scope_type: deriveScope(row),
+      node_id: blankToUndefined(row.node_id),
+      sku: blankToUndefined(row.sku),
+      category: blankToUndefined(row.category),
+      return_pct: parseNumber(row.return_pct),
+      cancellation_pct: parseNumber(row.cancellation_pct),
+      return_qty: parseNumber(row.return_qty),
+      cancellation_qty: parseNumber(row.cancellation_qty),
+      start_date: normalizeDate(row.start_date),
+      end_date: normalizeDate(row.end_date),
+    }
+    const hasAdjustment =
+      normalized.return_pct !== undefined ||
+      normalized.cancellation_pct !== undefined ||
+      normalized.return_qty !== undefined ||
+      normalized.cancellation_qty !== undefined
+    if (!hasAdjustment) {
+      issues.push(issue('error', 'adjustment_assumptions.csv', 'Row skipped. At least one return/cancellation pct or qty is required.', r))
+      return []
+    }
+    if (normalized.return_pct !== undefined && normalized.return_qty !== undefined) {
+      issues.push(issue('warning', 'adjustment_assumptions.csv', 'return_qty overrides return_pct for this row.', r, 'return_pct'))
+    }
+    if (normalized.cancellation_pct !== undefined && normalized.cancellation_qty !== undefined) {
+      issues.push(issue('warning', 'adjustment_assumptions.csv', 'cancellation_qty overrides cancellation_pct for this row.', r, 'cancellation_pct'))
+    }
+    return [normalized]
+  })
+}
+
+function normalizeEconomics(rows: SkuEconomicsRow[] = [], issues: ValidationIssue[]): NormalizedSkuEconomics[] {
+  return rows.flatMap((row, idx) => {
+    const r = idx + 2
+    if (!blankToUndefined(row.sku)) {
+      issues.push(issue('error', 'sku_economics.csv', 'Row skipped. sku is required.', r, 'sku'))
+      return []
+    }
+    const packSize = parseNumber(row.pack_size)
+    const moq = parseNumber(row.moq)
+    const asp = parseNumber(row.asp)
+    const margin = parseNumber(row.margin_pct)
+    if (asp === undefined) issues.push(issue('insight', 'sku_economics.csv', `SKU ${row.sku} is missing asp; GMV protected will be unavailable.`, r, 'asp'))
+    if (margin === undefined) issues.push(issue('insight', 'sku_economics.csv', `SKU ${row.sku} is missing margin_pct; net benefit will be unavailable.`, r, 'margin_pct'))
+    return [{
+      sku: row.sku.trim(),
+      category: blankToUndefined(row.category),
+      asp,
+      margin_pct: margin,
+      pack_size: packSize && packSize > 0 ? packSize : 1,
+      moq: moq && moq > 0 ? moq : 0,
+      vendor_id: blankToUndefined(row.vendor_id),
+      vendor_lead_days: parseNumber(row.vendor_lead_days),
+      vendor_cost_per_unit: parseNumber(row.vendor_cost_per_unit),
+    }]
+  })
+}
+
+function normalizeCapacity(rows: WarehouseCapacityRow[] = [], issues: ValidationIssue[]): NormalizedWarehouseCapacity[] {
+  return rows.flatMap((row, idx) => {
+    const r = idx + 2
+    const date = normalizeDate(row.date)
+    const outbound = parseNumber(row.outbound_capacity_units)
+    const inbound = parseNumber(row.inbound_capacity_units)
+    if (!blankToUndefined(row.node_id) || !date || (outbound === undefined && inbound === undefined)) {
+      issues.push(issue('error', 'warehouse_capacity.csv', 'Row skipped. node_id, date, and at least one capacity value are required.', r))
+      return []
+    }
+    return [{ node_id: row.node_id.trim(), date, outbound_capacity_units: outbound, inbound_capacity_units: inbound }]
+  })
+}
+
+function normalizeMix(rows: CategoryMixConstraintRow[] = [], issues: ValidationIssue[]): NormalizedCategoryMixConstraint[] {
+  return rows.flatMap((row, idx) => {
+    const r = idx + 2
+    const periodType = blankToUndefined(row.period_type)?.toLowerCase()
+    const direction = blankToUndefined(row.direction)?.toLowerCase()
+    const minPct = parseNumber(row.min_pct)
+    const maxPct = parseNumber(row.max_pct)
+    const maxUnits = parseNumber(row.max_units)
+    if (!blankToUndefined(row.node_id) || !blankToUndefined(row.category) || !normalizeDate(row.period_start) || !['daily', 'weekly'].includes(periodType || '') || !['outbound', 'inbound', 'both'].includes(direction || '') || (minPct === undefined && maxPct === undefined && maxUnits === undefined)) {
+      issues.push(issue('error', 'category_mix_constraints.csv', 'Row skipped. node_id, period_type, period_start, category, direction, and one constraint are required.', r))
+      return []
+    }
+    return [{
+      node_id: row.node_id.trim(),
+      period_type: periodType as 'daily' | 'weekly',
+      period_start: normalizeDate(row.period_start)!,
+      category: row.category.trim(),
+      direction: direction as 'outbound' | 'inbound' | 'both',
+      min_pct: minPct,
+      max_pct: maxPct,
+      max_units: maxUnits,
+    }]
+  })
+}
+
+function normalizeLaneOverrides(rows: LaneOverrideRow[] = [], issues: ValidationIssue[]): NormalizedLaneOverride[] {
+  return rows.flatMap((row, idx) => {
+    const r = idx + 2
+    const cost = parseNumber(row.cost_per_unit)
+    const cap = parseNumber(row.lane_capacity_units)
+    const closed = parseBool(row.is_closed)
+    const lt = parseNumber(row.lead_time_days_override)
+    if (!blankToUndefined(row.source_node_id) || !blankToUndefined(row.dest_node_id) || (cost === undefined && cap === undefined && closed === undefined && lt === undefined)) {
+      issues.push(issue('error', 'lane_overrides.csv', 'Row skipped. source_node_id, dest_node_id, and at least one override are required.', r))
+      return []
+    }
+    return [{
+      source_node_id: row.source_node_id.trim(),
+      dest_node_id: row.dest_node_id.trim(),
+      cost_per_unit: cost,
+      lane_capacity_units: cap,
+      is_closed: closed,
+      lead_time_days_override: lt,
+    }]
+  })
+}
+
+export function normalizeAdvancedInputs(raw: AdvancedRawInputs = {}, matchedPlanLineUids: Set<string> = new Set()): PlanningInputV2 {
+  const validation_issues: ValidationIssue[] = []
+  return {
+    scheduled_pos: normalizeScheduledPos(raw.scheduled_pos, validation_issues),
+    in_transit_transfers: normalizeInTransit(raw.in_transit_transfers, validation_issues, matchedPlanLineUids),
+    adjustment_assumptions: normalizeAdjustments(raw.adjustment_assumptions, validation_issues),
+    sku_economics: normalizeEconomics(raw.sku_economics, validation_issues),
+    warehouse_capacity: normalizeCapacity(raw.warehouse_capacity, validation_issues),
+    category_mix_constraints: normalizeMix(raw.category_mix_constraints, validation_issues),
+    lane_overrides: normalizeLaneOverrides(raw.lane_overrides, validation_issues),
+    validation_issues,
+  }
+}
+
+function key(node: string, sku: string): string {
+  return `${node}__${sku}`
+}
+
+function inWindow(date: string, start?: string, end?: string): boolean {
+  if (start && date < start) return false
+  if (end && date > end) return false
+  return true
+}
+
+function scopeRank(scope: AdjustmentScopeType): number {
+  return ({ global: 0, node: 1, category: 2, sku: 3, node_category: 4, node_sku: 5 })[scope] ?? 0
+}
+
+function matchesAdjustment(adj: NormalizedAdjustmentAssumption, nodeId: string, sku: string, category: string | undefined, date: string): boolean {
+  if (!inWindow(date, adj.start_date, adj.end_date)) return false
+  if (adj.node_id && adj.node_id !== nodeId) return false
+  if (adj.sku && adj.sku !== sku) return false
+  if (adj.category && adj.category !== category) return false
+  if (adj.scope_type === 'node' && !adj.node_id) return false
+  if (adj.scope_type === 'sku' && !adj.sku) return false
+  if (adj.scope_type === 'category' && !adj.category) return false
+  if (adj.scope_type === 'node_sku' && (!adj.node_id || !adj.sku)) return false
+  if (adj.scope_type === 'node_category' && (!adj.node_id || !adj.category)) return false
+  return true
+}
+
+function bestAdjustment(adjustments: NormalizedAdjustmentAssumption[], nodeId: string, sku: string, category: string | undefined, date: string): NormalizedAdjustmentAssumption | undefined {
+  return adjustments
+    .filter(adj => matchesAdjustment(adj, nodeId, sku, category, date))
+    .sort((a, b) => scopeRank(b.scope_type) - scopeRank(a.scope_type))[0]
+}
+
+export function buildEffectiveInputs(inputs: ParsedInputs, planning: PlanningInputV2): ParsedInputs {
+  const economicsBySku = new Map(planning.sku_economics.map(e => [e.sku, e]))
+  const stockMap = new Map<string, number>()
+  inputs.inventory.forEach(inv => stockMap.set(key(inv.node_id, inv.sku), Number(inv.current_stock || 0)))
+
+  const forecastDates = inputs.forecast.map(f => normalizeDate(f.date)).filter(Boolean) as string[]
+  const horizonEnd = forecastDates.length > 0 ? forecastDates.sort()[forecastDates.length - 1] : undefined
+
+  planning.scheduled_pos.forEach(po => {
+    if (!OPEN_STATUSES.has(po.status)) return
+    if (horizonEnd && po.appointment_date > horizonEnd) return
+    const k = key(po.node_id, po.sku)
+    stockMap.set(k, (stockMap.get(k) || 0) + po.qty)
+  })
+
+  planning.in_transit_transfers.forEach(t => {
+    if (!OPEN_STATUSES.has(t.status)) return
+    if (horizonEnd && t.expected_arrival_date > horizonEnd) return
+    const k = key(t.dest_node_id, t.sku)
+    stockMap.set(k, (stockMap.get(k) || 0) + t.qty)
+  })
+
+  const adjustedForecast = inputs.forecast.map(f => {
+    const category = economicsBySku.get(f.sku)?.category
+    const date = normalizeDate(f.date) || f.date
+    const adj = bestAdjustment(planning.adjustment_assumptions, f.node_id, f.sku, category, date)
+    let qty = Number(f.forecast_qty || 0)
+    if (adj) {
+      const cancellation = adj.cancellation_qty !== undefined
+        ? adj.cancellation_qty
+        : qty * ((adj.cancellation_pct || 0) / 100)
+      const returns = adj.return_qty !== undefined
+        ? adj.return_qty
+        : qty * ((adj.return_pct || 0) / 100)
+      qty = Math.max(0, qty - cancellation)
+      const k = key(f.node_id, f.sku)
+      stockMap.set(k, (stockMap.get(k) || 0) + returns)
+    }
+    return { ...f, forecast_qty: String(Math.round(qty * 100) / 100) }
+  })
+
+  const laneOverrideByKey = new Map(planning.lane_overrides.map(l => [`${l.source_node_id}__${l.dest_node_id}`, l]))
+  const leadTimes = inputs.leadTimes.flatMap(lt => {
+    const override = laneOverrideByKey.get(`${lt.source_node_id}__${lt.dest_node_id}`)
+    if (override?.is_closed) return []
+    return [{ ...lt, lead_time_days: String(override?.lead_time_days_override ?? lt.lead_time_days) }]
+  })
+
+  const existingLaneKeys = new Set(leadTimes.map(lt => `${lt.source_node_id}__${lt.dest_node_id}`))
+  planning.lane_overrides.forEach(override => {
+    const k = `${override.source_node_id}__${override.dest_node_id}`
+    if (!override.is_closed && override.lead_time_days_override !== undefined && !existingLaneKeys.has(k)) {
+      leadTimes.push({
+        source_node_id: override.source_node_id,
+        dest_node_id: override.dest_node_id,
+        lead_time_days: String(override.lead_time_days_override),
+      })
+    }
+  })
+
+  return {
+    ...inputs,
+    inventory: Array.from(stockMap.entries()).map(([k, stock]) => {
+      const [node_id, sku] = k.split('__')
+      return { node_id, sku, current_stock: String(Math.round(stock * 100) / 100) }
+    }),
+    forecast: adjustedForecast,
+    leadTimes,
+  }
+}
+
+function addDays(date: Date, days: number): string {
+  const d = new Date(date)
+  d.setDate(d.getDate() + days)
+  return d.toISOString().split('T')[0]
+}
+
+function roundUpToPack(qty: number, packSize: number): number {
+  const size = packSize > 0 ? packSize : 1
+  return Math.ceil(qty / size) * size
+}
+
+function marginPctToRate(value?: number): number | undefined {
+  if (value === undefined) return undefined
+  return value > 1 ? value / 100 : value
+}
+
+function laneKey(source: string, dest: string): string {
+  return `${source}__${dest}`
+}
+
+function capacityByNodeDate(capacity: PlanningInputV2['warehouse_capacity'], node: string, date: string, side: 'inbound_capacity_units' | 'outbound_capacity_units'): number | undefined {
+  return capacity.find(c => c.node_id === node && c.date === date)?.[side]
+}
+
+function makeInsight(type: RebalanceException['exception_type'], sku: string, node: string, description: string, severity: RebalanceException['severity'], suggested_action: string, related_uid?: string, source: RebalanceException['source'] = 'algorithm'): RebalanceException {
+  return { exception_type: type, insight_type: type, sku, node, description, severity, suggested_action, related_uid, source }
+}
+
+export function enrichV2Result(params: {
+  runId: string
+  scenarioId?: string | null
+  inputs: ParsedInputs
+  planning: PlanningInputV2
+  recommendations: Recommendation[]
+  exceptions: RebalanceException[]
+}): { recommendations: Recommendation[]; insights: RebalanceException[]; candidates: RecommendationCandidate[] } {
+  const { runId, scenarioId, planning } = params
+  const economicsBySku = new Map(planning.sku_economics.map(e => [e.sku, e]))
+  const economicsUploaded = planning.sku_economics.length > 0
+  const laneOverrideByKey = new Map(planning.lane_overrides.map(l => [laneKey(l.source_node_id, l.dest_node_id), l]))
+  const today = new Date()
+
+  const insights: RebalanceException[] = params.exceptions.map(ex => ({
+    ...ex,
+    insight_type: ex.insight_type || ex.exception_type,
+    source: ex.source || 'algorithm',
+  }))
+  const candidates: RecommendationCandidate[] = []
+
+  planning.in_transit_transfers
+    .filter(t => t.link_status === 'unmatched' && t.linked_plan_line_uid)
+    .forEach(t => insights.push(makeInsight(
+      'unmatched_plan_line_uid',
+      t.sku,
+      t.dest_node_id,
+      `In-transit transfer ${t.transfer_id} references unmatched plan_line_uid ${t.linked_plan_line_uid}. It is counted as inbound supply but not credited to a prior recommendation.`,
+      'medium',
+      'Validate the plan_line_uid exported to execution teams.',
+      t.linked_plan_line_uid,
+      'data_quality',
+    )))
+
+  const enriched = params.recommendations.map(rec => {
+    const shortfallUid = stableUid('sf', [runId, scenarioId, rec.dest_node, rec.sku, rec.dispatch_date])
+    const groupUid = stableUid('alt', [shortfallUid])
+    const transferCandidateUid = stableUid('cand', [shortfallUid, 'transfer', rec.source_node, rec.dest_node, rec.arrival_date])
+    const econ = economicsBySku.get(rec.sku)
+    const override = laneOverrideByKey.get(laneKey(rec.source_node, rec.dest_node))
+    const laneCost = override?.cost_per_unit ?? (rec.transfer_type === 'intra-cluster' ? DEFAULT_INTRA_COST : DEFAULT_INTER_COST)
+    const protectedUnits = Number(rec.transfer_qty || 0)
+    const transferCost = protectedUnits * laneCost
+    const gmvProtected = econ?.asp !== undefined ? protectedUnits * econ.asp : undefined
+    const marginRate = marginPctToRate(econ?.margin_pct)
+    const marginSaved = gmvProtected !== undefined && marginRate !== undefined ? gmvProtected * marginRate : undefined
+    const netBenefit = marginSaved !== undefined ? marginSaved - transferCost : undefined
+    const recInsights: string[] = []
+
+    const transferCandidate: RecommendationCandidate = {
+      run_id: runId,
+      shortfall_uid: shortfallUid,
+      alternative_group_uid: groupUid,
+      candidate_uid: transferCandidateUid,
+      action_type: 'transfer',
+      sku: rec.sku,
+      source_node: rec.source_node,
+      dest_node: rec.dest_node,
+      source_node_name: rec.source_node_name,
+      dest_node_name: rec.dest_node_name,
+      feasible_qty: protectedUnits,
+      selected_qty: protectedUnits,
+      arrival_date: rec.arrival_date,
+      protected_units: protectedUnits,
+      gmv_protected: gmvProtected,
+      margin_saved: marginSaved,
+      action_cost: transferCost,
+      net_benefit: netBenefit,
+      reason_codes: ['ranked_transfer_candidate'],
+    }
+    candidates.push(transferCandidate)
+
+    const inboundSoon = planning.scheduled_pos.find(po =>
+      po.node_id === rec.dest_node &&
+      po.sku === rec.sku &&
+      OPEN_STATUSES.has(po.status) &&
+      po.appointment_date <= addDays(new Date(rec.arrival_date), 2)
+    ) || planning.in_transit_transfers.find(t =>
+      t.dest_node_id === rec.dest_node &&
+      t.sku === rec.sku &&
+      OPEN_STATUSES.has(t.status) &&
+      t.expected_arrival_date <= addDays(new Date(rec.arrival_date), 2)
+    )
+    if (inboundSoon) {
+      recInsights.push('inbound_po_arriving_soon')
+      insights.push(makeInsight(
+        'inbound_po_arriving_soon',
+        rec.sku,
+        rec.dest_node,
+        `Inbound supply is due around the recommended arrival date for ${rec.sku} at ${rec.dest_node_name || rec.dest_node}; validate whether transfer is still needed.`,
+        'medium',
+        'Compare transfer timing against the inbound appointment before approval.',
+        shortfallUid,
+      ))
+    }
+
+    if (economicsUploaded && (econ?.asp === undefined || econ?.margin_pct === undefined)) {
+      recInsights.push('missing_economics')
+      insights.push(makeInsight(
+        'missing_economics',
+        rec.sku,
+        rec.dest_node,
+        `SKU ${rec.sku} is missing ${econ?.asp === undefined ? 'ASP' : ''}${econ?.asp === undefined && econ?.margin_pct === undefined ? ' and ' : ''}${econ?.margin_pct === undefined ? 'margin' : ''}; GMV or net benefit is degraded.`,
+        'low',
+        'Upload sku_economics.csv with ASP and margin_pct for richer prioritization.',
+        shortfallUid,
+        'data_quality',
+      ))
+    }
+
+    if (netBenefit !== undefined && netBenefit < 0) {
+      recInsights.push('excessive_transfer_cost')
+      insights.push(makeInsight(
+        'excessive_transfer_cost',
+        rec.sku,
+        `${rec.source_node}->${rec.dest_node}`,
+        `Transfer cost Rs. ${Math.round(transferCost)} exceeds estimated margin saved Rs. ${Math.round(marginSaved || 0)}.`,
+        'high',
+        'Review transfer vs. do-nothing or replenishment alternatives.',
+        transferCandidateUid,
+      ))
+    }
+
+    if (Number(rec.source_doh_after_transfer || 0) > 0 && Number(rec.source_doh_after_transfer || 0) < 2) {
+      recInsights.push('source_at_risk_after_transfer')
+      insights.push(makeInsight(
+        'source_at_risk_after_transfer',
+        rec.sku,
+        rec.source_node,
+        `Source ${rec.source_node_name || rec.source_node} drops to ${rec.source_doh_after_transfer} DOH after transfer.`,
+        'high',
+        'Approve only if source has confirmed replenishment or lower service risk.',
+        transferCandidateUid,
+      ))
+    }
+
+    if (override?.lane_capacity_units !== undefined && protectedUnits > override.lane_capacity_units) {
+      recInsights.push('lane_unavailable')
+      insights.push(makeInsight(
+        'lane_unavailable',
+        rec.sku,
+        `${rec.source_node}->${rec.dest_node}`,
+        `Recommended quantity ${protectedUnits} exceeds lane capacity ${override.lane_capacity_units}.`,
+        'high',
+        'Reduce quantity or split across another lane.',
+        transferCandidateUid,
+      ))
+    }
+
+    const outboundCap = capacityByNodeDate(planning.warehouse_capacity, rec.source_node, rec.dispatch_date, 'outbound_capacity_units')
+    const inboundCap = capacityByNodeDate(planning.warehouse_capacity, rec.dest_node, rec.arrival_date, 'inbound_capacity_units')
+    if ((outboundCap !== undefined && protectedUnits > outboundCap) || (inboundCap !== undefined && protectedUnits > inboundCap)) {
+      recInsights.push('warehouse_capacity_blocked')
+      insights.push(makeInsight(
+        'warehouse_capacity_blocked',
+        rec.sku,
+        `${rec.source_node}->${rec.dest_node}`,
+        `Recommended quantity ${protectedUnits} exceeds ${outboundCap !== undefined && protectedUnits > outboundCap ? 'source outbound' : 'destination inbound'} capacity.`,
+        'high',
+        'Shift dispatch/receipt date or reduce quantity.',
+        transferCandidateUid,
+      ))
+    }
+
+    planning.scheduled_pos
+      .filter(po => po.node_id === rec.dest_node && po.sku === rec.sku && po.expedite_eligible && po.expedite_lead_days !== undefined)
+      .slice(0, 2)
+      .forEach(po => {
+        const qty = Math.min(po.qty, protectedUnits)
+        const cost = po.expedite_cost_per_unit !== undefined ? qty * po.expedite_cost_per_unit : undefined
+        const margin = econ?.asp !== undefined && marginRate !== undefined ? qty * econ.asp * marginRate : undefined
+        candidates.push({
+          run_id: runId,
+          shortfall_uid: shortfallUid,
+          alternative_group_uid: groupUid,
+          candidate_uid: stableUid('cand', [shortfallUid, 'expedite_po', po.po_id, po.appointment_date]),
+          action_type: 'expedite_po',
+          sku: rec.sku,
+          dest_node: rec.dest_node,
+          dest_node_name: rec.dest_node_name,
+          po_id: po.po_id,
+          vendor_id: po.vendor_id,
+          feasible_qty: qty,
+          arrival_date: addDays(today, po.expedite_lead_days || 0),
+          protected_units: qty,
+          gmv_protected: econ?.asp !== undefined ? qty * econ.asp : undefined,
+          margin_saved: margin,
+          action_cost: cost,
+          net_benefit: margin !== undefined && cost !== undefined ? margin - cost : undefined,
+          reason_codes: cost === undefined ? ['expedite_cost_missing'] : ['expedite_eligible_po'],
+        })
+      })
+
+    if (econ?.vendor_lead_days !== undefined) {
+      const orderQty = Math.max(econ.moq || 0, roundUpToPack(protectedUnits, econ.pack_size))
+      const vendorCost = econ.vendor_cost_per_unit !== undefined ? orderQty * econ.vendor_cost_per_unit : undefined
+      const margin = econ.asp !== undefined && marginRate !== undefined ? protectedUnits * econ.asp * marginRate : undefined
+      candidates.push({
+        run_id: runId,
+        shortfall_uid: shortfallUid,
+        alternative_group_uid: groupUid,
+        candidate_uid: stableUid('cand', [shortfallUid, 'vendor_replenishment', econ.vendor_id, econ.vendor_lead_days]),
+        action_type: 'vendor_replenishment',
+        sku: rec.sku,
+        dest_node: rec.dest_node,
+        dest_node_name: rec.dest_node_name,
+        vendor_id: econ.vendor_id,
+        feasible_qty: orderQty,
+        arrival_date: addDays(today, econ.vendor_lead_days),
+        protected_units: protectedUnits,
+        gmv_protected: econ.asp !== undefined ? protectedUnits * econ.asp : undefined,
+        margin_saved: margin,
+        action_cost: vendorCost,
+        net_benefit: margin !== undefined && vendorCost !== undefined ? margin - vendorCost : undefined,
+        reason_codes: ['vendor_replenishment_available'],
+      })
+    }
+
+    candidates.push({
+      run_id: runId,
+      shortfall_uid: shortfallUid,
+      alternative_group_uid: groupUid,
+      candidate_uid: stableUid('cand', [shortfallUid, 'do_nothing']),
+      action_type: 'do_nothing' as CandidateActionType,
+      sku: rec.sku,
+      dest_node: rec.dest_node,
+      dest_node_name: rec.dest_node_name,
+      feasible_qty: 0,
+      protected_units: 0,
+      action_cost: 0,
+      net_benefit: 0,
+      reason_codes: ['baseline_no_action'],
+    })
+
+    return {
+      ...rec,
+      run_id: runId,
+      shortfall_uid: shortfallUid,
+      alternative_group_uid: groupUid,
+      candidate_uid: transferCandidateUid,
+      protected_units: protectedUnits,
+      transfer_cost: Math.round(transferCost * 100) / 100,
+      action_cost: Math.round(transferCost * 100) / 100,
+      gmv_protected: gmvProtected !== undefined ? Math.round(gmvProtected * 100) / 100 : undefined,
+      margin_saved: marginSaved !== undefined ? Math.round(marginSaved * 100) / 100 : undefined,
+      net_benefit: netBenefit !== undefined ? Math.round(netBenefit * 100) / 100 : undefined,
+      lane_cost_per_unit: laneCost,
+      insight_types: Array.from(new Set(recInsights)),
+      candidate_actions: candidates.filter(c => c.alternative_group_uid === groupUid),
+    }
+  })
+
+  planning.validation_issues
+    .filter(v => v.level === 'insight')
+    .forEach(v => insights.push(makeInsight(
+      'bad_master_data',
+      '',
+      v.file,
+      v.message,
+      'medium',
+      'Review the uploaded advanced input row.',
+      undefined,
+      'data_quality',
+    )))
+
+  return { recommendations: enriched, insights, candidates }
+}
+
+export function summarizeV2(recommendations: Recommendation[], insights: RebalanceException[], candidates: RecommendationCandidate[]) {
+  const gmv = recommendations.reduce((sum, r) => sum + (Number(r.gmv_protected) || 0), 0)
+  const margin = recommendations.reduce((sum, r) => sum + (Number(r.margin_saved) || 0), 0)
+  const cost = recommendations.reduce((sum, r) => sum + (Number(r.transfer_cost || r.action_cost) || 0), 0)
+  const net = recommendations.reduce((sum, r) => sum + (Number(r.net_benefit) || 0), 0)
+  return {
+    total_insights: insights.length,
+    total_candidates: candidates.length,
+    gmv_protected: Math.round(gmv * 100) / 100,
+    margin_saved: Math.round(margin * 100) / 100,
+    transfer_cost: Math.round(cost * 100) / 100,
+    net_benefit: Math.round(net * 100) / 100,
+  }
+}

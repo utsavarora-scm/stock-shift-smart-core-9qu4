@@ -5,9 +5,11 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Progress } from '@/components/ui/progress'
-import { Loader2, Upload, FileText, CheckCircle2, AlertTriangle, X, BarChart3, Clock, Inbox, AlertCircle, Download } from 'lucide-react'
+import { Loader2, Upload, FileText, CheckCircle2, AlertTriangle, X, BarChart3, Clock, Inbox, AlertCircle, Download, SlidersHorizontal, BookOpen } from 'lucide-react'
 import { parseCsv, rebalance } from '@/lib/rebalancer'
-import type { ClusterRow, InventoryRow, NormRow, ForecastRow, LeadTimeRow, ParsedInputs } from '@/lib/types'
+import { buildEffectiveInputs, enrichV2Result, normalizeAdvancedInputs, summarizeV2 } from '@/lib/planningV2'
+import { V2_CSV_TEMPLATES, V2_INPUT_GUIDE, templateToCsv } from '@/lib/v2InputGuide'
+import type { AdvancedRawInputs, ClusterRow, ForecastRow, InventoryRow, LeadTimeRow, NormRow, ParsedInputs, ValidationIssue } from '@/lib/types'
 
 interface RunSummary {
   lastRunDate: string
@@ -53,6 +55,28 @@ const CSV_CONFIGS: Omit<CsvFile, 'file' | 'valid' | 'error'>[] = [
   { name: 'lead_times', label: 'Lead Times', requiredColumns: ['source_node_id', 'dest_node_id', 'lead_time_days'] },
 ]
 
+const ADVANCED_CSV_CONFIGS: Omit<CsvFile, 'file' | 'valid' | 'error'>[] = [
+  { name: 'scheduled_pos', label: 'Scheduled POs', requiredColumns: ['po_id', 'node_id', 'sku', 'qty', 'appointment_date'] },
+  { name: 'in_transit_transfers', label: 'In-Transit Transfers', requiredColumns: ['transfer_id', 'dest_node_id', 'sku', 'qty', 'expected_arrival_date'] },
+  { name: 'adjustment_assumptions', label: 'Returns & Cancellations', requiredColumns: [] },
+  { name: 'sku_economics', label: 'SKU Economics', requiredColumns: ['sku'] },
+  { name: 'warehouse_capacity', label: 'Warehouse Capacity', requiredColumns: ['node_id', 'date'] },
+  { name: 'category_mix_constraints', label: 'Category Mix Constraints', requiredColumns: ['node_id', 'period_type', 'period_start', 'category', 'direction'] },
+  { name: 'lane_overrides', label: 'Lane Overrides', requiredColumns: ['source_node_id', 'dest_node_id'] },
+]
+
+function downloadText(filename: string, text: string, type = 'text/plain;charset=utf-8') {
+  const blob = new Blob([text], { type })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  document.body.removeChild(a)
+  setTimeout(() => URL.revokeObjectURL(url), 100)
+}
+
 export default function DashboardSection({
   runSummary, onGenerateComplete, activeAgentId, setActiveAgentId,
   genStep, setGenStep, generating, setGenerating, genError, setGenError,
@@ -62,28 +86,49 @@ export default function DashboardSection({
   const [csvFiles, setCsvFiles] = useState<CsvFile[]>(
     CSV_CONFIGS.map(c => ({ ...c, file: null, valid: null, error: '' }))
   )
+  const [advancedFiles, setAdvancedFiles] = useState<CsvFile[]>(
+    ADVANCED_CSV_CONFIGS.map(c => ({ ...c, file: null, valid: null, error: '' }))
+  )
+  const [advancedIssues, setAdvancedIssues] = useState<ValidationIssue[]>([])
 
   const allValid = csvFiles.every(f => f.valid === true)
+  const allAdvancedValid = advancedFiles.every(f => f.valid !== false)
+  const advancedUploaded = advancedFiles.filter(f => f.valid === true && f.file).length
 
-  const handleFileDrop = useCallback((idx: number, file: File) => {
+  const validateCsvFile = useCallback((config: Omit<CsvFile, 'file' | 'valid' | 'error'>, file: File, onValidated: (state: Pick<CsvFile, 'file' | 'valid' | 'error'>) => void) => {
     if (!file.name.endsWith('.csv')) {
-      setCsvFiles(prev => prev.map((f, i) => i === idx ? { ...f, file: null, valid: false, error: 'Only .csv files accepted' } : f))
+      onValidated({ file: null, valid: false, error: 'Only .csv files accepted' })
       return
     }
     const reader = new FileReader()
     reader.onload = (e) => {
       const text = e.target?.result as string
-      const config = CSV_CONFIGS[idx]
       const { headers } = parseCsv(text)
       const missing = config.requiredColumns.filter(c => !headers.includes(c))
       if (missing.length > 0) {
-        setCsvFiles(prev => prev.map((f, i) => i === idx ? { ...f, file, valid: false, error: `Missing columns: ${missing.join(', ')}` } : f))
+        onValidated({ file, valid: false, error: `Missing columns: ${missing.join(', ')}` })
       } else {
-        setCsvFiles(prev => prev.map((f, i) => i === idx ? { ...f, file, valid: true, error: '' } : f))
+        onValidated({ file, valid: true, error: '' })
       }
     }
     reader.readAsText(file)
   }, [])
+
+  const handleFileDrop = useCallback((idx: number, file: File) => {
+    validateCsvFile(CSV_CONFIGS[idx], file, state => {
+      setCsvFiles(prev => prev.map((f, i) => i === idx ? { ...f, ...state } : f))
+    })
+  }, [validateCsvFile])
+
+  const handleAdvancedFileDrop = useCallback((idx: number, file: File) => {
+    validateCsvFile(ADVANCED_CSV_CONFIGS[idx], file, state => {
+      setAdvancedFiles(prev => prev.map((f, i) => i === idx ? { ...f, ...state } : f))
+    })
+  }, [validateCsvFile])
+
+  const downloadV2Templates = () => {
+    V2_CSV_TEMPLATES.forEach(template => downloadText(template.filename, templateToCsv(template), 'text/csv;charset=utf-8'))
+  }
 
   const handleGenerate = async () => {
     setGenerating(true)
@@ -99,9 +144,16 @@ export default function DashboardSection({
         const { rows } = parseCsv(text)
         parsed[csvFile.name] = rows
       }
+      const advancedRaw: AdvancedRawInputs = {}
+      for (const csvFile of advancedFiles) {
+        if (!csvFile.file || csvFile.valid !== true) continue
+        const text = await csvFile.file.text()
+        const { rows } = parseCsv(text)
+        ;(advancedRaw as any)[csvFile.name] = rows
+      }
 
       setGenStep(2)
-      setGenProgress('Computing recommendations...')
+      setGenProgress('Normalizing V2 inputs and computing recommendations...')
 
       const inputs: ParsedInputs = {
         clusters: parsed['cluster_definition'] as ClusterRow[],
@@ -110,17 +162,41 @@ export default function DashboardSection({
         forecast: parsed['demand_forecast'] as ForecastRow[],
         leadTimes: parsed['lead_times'] as LeadTimeRow[],
       }
-      const { recommendations: top50, exceptions: localExceptions } = rebalance(inputs)
+      const planning = normalizeAdvancedInputs(advancedRaw)
+      setAdvancedIssues(planning.validation_issues)
+      const effectiveInputs = buildEffectiveInputs(inputs, planning)
+      const { recommendations: top50, exceptions: localExceptions } = rebalance(effectiveInputs)
 
       setGenStep(3)
       setGenProgress('Saving to database...')
 
-      const fileSummary = csvFiles.map(f => `${f.label}: ${f.file?.name || 'N/A'}`).join('; ')
+      const fileSummary = [
+        ...csvFiles.map(f => `${f.label}: ${f.file?.name || 'N/A'}`),
+        ...advancedFiles.filter(f => f.file).map(f => `${f.label}: ${f.file?.name || 'N/A'}`),
+      ].join('; ')
       const runRes = await fetch('/api/runs', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ run_timestamp: new Date().toISOString(), input_file_summary: fileSummary, total_recommendations: top50.length, total_exceptions: localExceptions.length, status: 'completed' }),
+        body: JSON.stringify({
+          run_timestamp: new Date().toISOString(),
+          input_file_summary: fileSummary,
+          total_recommendations: top50.length,
+          total_exceptions: localExceptions.length,
+          status: 'completed',
+          run_version: 'v2',
+          input_manifest: {
+            required_files: csvFiles.map(f => ({ name: f.name, filename: f.file?.name || '' })),
+            advanced_files: advancedFiles.filter(f => f.file).map(f => ({ name: f.name, filename: f.file?.name || '' })),
+            validation_issues: planning.validation_issues,
+          },
+          feature_flags: {
+            advanced_inputs: advancedUploaded > 0,
+            candidate_alternatives: true,
+            cost_to_serve: true,
+          },
+          objective_config: { primary: 'net_benefit', secondary: 'capacity_utilization' },
+        }),
       })
       if (!runRes.ok) {
         const errText = await runRes.text().catch(() => '')
@@ -133,8 +209,27 @@ export default function DashboardSection({
         throw new Error(runData?.error || 'Failed to create run record in database')
       }
 
+      const v2 = enrichV2Result({
+        runId,
+        inputs: effectiveInputs,
+        planning,
+        recommendations: top50,
+        exceptions: localExceptions,
+      })
+      const summary = summarizeV2(v2.recommendations, v2.insights, v2.candidates)
+      await fetch('/api/runs', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          id: runId,
+          total_exceptions: v2.insights.length,
+          ...summary,
+        }),
+      })
+
       // Save recommendations to DB (without reasoning yet)
-      const recsWithRunId = top50.map(r => ({ ...r, run_id: runId }))
+      const recsWithRunId = v2.recommendations.map(r => ({ ...r, run_id: runId }))
       const recsRes = await fetch('/api/recommendations', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -148,18 +243,32 @@ export default function DashboardSection({
       const recsData = await recsRes.json()
       const savedRecs = Array.isArray(recsData?.data) ? recsData.data : []
 
-      if (localExceptions.length > 0) {
+      if (v2.insights.length > 0) {
         await fetch('/api/exceptions', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'include',
-          body: JSON.stringify(localExceptions.map(ex => ({ ...ex, run_id: runId }))),
+          body: JSON.stringify(v2.insights.map(ex => ({ ...ex, run_id: runId }))),
+        })
+        await fetch('/api/insights', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify(v2.insights.map(ex => ({ ...ex, run_id: runId, insight_type: ex.insight_type || ex.exception_type }))),
+        })
+      }
+      if (v2.candidates.length > 0) {
+        await fetch('/api/recommendation-candidates', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify(v2.candidates.map(c => ({ ...c, run_id: runId }))),
         })
       }
 
       setCurrentRunId(runId)
       setRecommendations(savedRecs)
-      setExceptions(localExceptions.map((ex, i) => ({ ...ex, _id: `temp_${i}`, run_id: runId })))
+      setExceptions(v2.insights.map((ex, i) => ({ ...ex, _id: `temp_${i}`, run_id: runId })))
       await loadRuns()
 
       setGenStep(5)
@@ -177,9 +286,9 @@ export default function DashboardSection({
 
   const steps = [
     'Parsing & validating data...',
-    'Projecting inventory & detecting shortfalls...',
-    'Saving results to database...',
-    'Generating business reasoning...',
+    'Projecting inventory, alternatives & insights...',
+    'Saving V2 run outputs...',
+    'Preparing review screens...',
     'Complete',
   ]
 
@@ -200,7 +309,7 @@ export default function DashboardSection({
         </Card>
         <Card className="border shadow-none rounded-sm">
           <CardContent className="p-4">
-            <div className="flex items-center gap-2 text-muted-foreground text-xs mb-1"><AlertCircle className="w-3.5 h-3.5" />Exceptions</div>
+            <div className="flex items-center gap-2 text-muted-foreground text-xs mb-1"><AlertCircle className="w-3.5 h-3.5" />Insights</div>
             <p className="text-lg font-semibold">{runSummary.exceptionsFlagged}</p>
           </CardContent>
         </Card>
@@ -215,9 +324,17 @@ export default function DashboardSection({
       <Card className="border shadow-none rounded-sm">
         <CardHeader className="pb-2 flex flex-row items-center justify-between">
           <CardTitle className="text-sm font-semibold">Upload CSV Files</CardTitle>
-          <a href="#" onClick={(e) => { e.preventDefault(); const files = ['cluster_definition','inventory_snapshot','holding_norms','demand_forecast','lead_times']; files.forEach(f => { const a = document.createElement('a'); a.href = `/samples/${f}.csv`; a.download = `${f}.csv`; a.click() }) }} className="flex items-center gap-1.5 text-xs text-primary hover:underline cursor-pointer">
-            <Download className="w-3.5 h-3.5" />Download Samples
-          </a>
+          <div className="flex items-center gap-3">
+            <a href="#" onClick={(e) => { e.preventDefault(); const files = ['cluster_definition','inventory_snapshot','holding_norms','demand_forecast','lead_times']; files.forEach(f => { const a = document.createElement('a'); a.href = `/samples/${f}.csv`; a.download = `${f}.csv`; a.click() }) }} className="flex items-center gap-1.5 text-xs text-primary hover:underline cursor-pointer">
+              <Download className="w-3.5 h-3.5" />Download Samples
+            </a>
+            <button onClick={() => downloadText('v2_input_upload_guide.md', V2_INPUT_GUIDE)} className="flex items-center gap-1.5 text-xs text-primary hover:underline">
+              <BookOpen className="w-3.5 h-3.5" />V2 Input Guide
+            </button>
+            <button onClick={downloadV2Templates} className="flex items-center gap-1.5 text-xs text-primary hover:underline">
+              <Download className="w-3.5 h-3.5" />V2 Templates
+            </button>
+          </div>
         </CardHeader>
         <CardContent>
           <div className="grid grid-cols-3 gap-3">
@@ -233,10 +350,54 @@ export default function DashboardSection({
         </CardContent>
       </Card>
 
+      <Card className="border shadow-none rounded-sm">
+        <CardHeader className="pb-2 flex flex-row items-center justify-between">
+          <CardTitle className="text-sm font-semibold flex items-center gap-2">
+            <SlidersHorizontal className="w-4 h-4" />Advanced Inputs
+            <Badge variant="outline" className="text-[10px] rounded-sm">{advancedUploaded} uploaded</Badge>
+          </CardTitle>
+          <p className="text-[10px] text-muted-foreground">Optional. Blank values use documented fallbacks.</p>
+        </CardHeader>
+        <CardContent>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            {advancedFiles.map((cf, idx) => (
+              <DropZone
+                key={cf.name}
+                config={cf}
+                onDrop={(f) => handleAdvancedFileDrop(idx, f)}
+                onRemove={() => setAdvancedFiles(prev => prev.map((f, i) => i === idx ? { ...f, file: null, valid: null, error: '' } : f))}
+              />
+            ))}
+          </div>
+          {advancedIssues.length > 0 && (
+            <div className="mt-3 border rounded-sm bg-muted/30 p-3">
+              <div className="flex items-center gap-2 text-xs font-semibold mb-2">
+                <AlertTriangle className="w-3.5 h-3.5 text-orange-600" />Data Quality Summary
+              </div>
+              <div className="grid grid-cols-3 gap-2 text-xs">
+                {(['error', 'warning', 'insight'] as const).map(level => (
+                  <div key={level} className="border rounded-sm bg-background p-2">
+                    <p className="text-[10px] text-muted-foreground capitalize">{level}</p>
+                    <p className="text-base font-semibold">{advancedIssues.filter(i => i.level === level).length}</p>
+                  </div>
+                ))}
+              </div>
+              <div className="mt-2 space-y-1 max-h-24 overflow-auto">
+                {advancedIssues.slice(0, 6).map((i, idx) => (
+                  <p key={idx} className="text-[10px] text-muted-foreground">
+                    <span className="font-semibold uppercase">{i.level}</span> · {i.file}{i.row ? ` row ${i.row}` : ''}: {i.message}
+                  </p>
+                ))}
+              </div>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
       {genError && <div className="text-sm text-destructive bg-destructive/10 p-3 rounded-sm border border-destructive/20">{genError}</div>}
 
       <div className="flex items-center gap-4">
-        <Button onClick={handleGenerate} disabled={!allValid || generating} className="rounded-sm">
+        <Button onClick={handleGenerate} disabled={!allValid || !allAdvancedValid || generating} className="rounded-sm">
           {generating ? <><Loader2 className="w-4 h-4 animate-spin mr-2" />Generating...</> : 'Generate Recommendations'}
         </Button>
         {activeAgentId && <Badge variant="outline" className="text-xs animate-pulse">Agent processing...</Badge>}

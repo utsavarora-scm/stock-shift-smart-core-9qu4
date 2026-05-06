@@ -31,19 +31,20 @@ const REASONING_SYSTEM_PROMPT =
   '5. Use ONLY the numbers provided in the input. Never invent data.\n' +
   '6. Each paragraph should be 1-3 sentences. Be factual, quantitative, and concise. Do NOT repeat numbers the user can already see on screen — instead EXPLAIN what those numbers mean in business terms.'
 
-const EXCEPTION_SCHEMA = '{"exceptions":[{"exception_type":"high_risk_sku","severity":"critical","sku":"SKU-A1001","node":"N05","description":"Brief explanation.","suggested_action":"Recommended fix."}]}'
+const EXCEPTION_SCHEMA = '{"exceptions":[{"exception_type":"high_risk_sku","insight_type":"high_risk_sku","severity":"critical","sku":"SKU-A1001","node":"N05","description":"Brief explanation.","suggested_action":"Recommended fix."}]}'
 
 const EXCEPTION_SYSTEM_PROMPT =
-  'You are a supply chain exception analyst.\n' +
+  'You are a supply chain insights analyst.\n' +
   '\n' +
-  'Your task: Analyze inventory transfer recommendations and identify edge cases, risks, and anomalies.\n' +
+  'Your task: Analyze inventory transfer recommendations and identify edge cases, risks, and anomalies as planning insights.\n' +
   '\n' +
   'CRITICAL RULES:\n' +
   '1. Respond ONLY with a valid JSON object. No markdown, no explanations, no text outside the JSON.\n' +
   '2. Use this EXACT structure: ' + EXCEPTION_SCHEMA + '\n' +
-  '3. Valid exception_type values: no_feasible_source, high_risk_sku, invalid_transfer, circular_risk.\n' +
+  '3. Valid exception_type/insight_type values: no_feasible_source, high_risk_sku, invalid_transfer, circular_risk, source_at_risk_after_transfer, excessive_transfer_cost, lead_time_too_late, inbound_po_arriving_soon, demand_spike_anomaly, stale_forecast, bad_master_data, lane_unavailable, warehouse_capacity_blocked, unmatched_plan_line_uid, missing_economics.\n' +
   '4. Valid severity values: critical, high, medium, low.\n' +
-  '5. If no exceptions are found, return {"exceptions": []}.'
+  '5. Set insight_type to the same value as exception_type for compatibility.\n' +
+  '6. If no insights are found, return {"exceptions": []}.'
 
 const WHY_NOT_SCHEMA = '{"explanations":[{"node_id":"N02","node_name":"Delhi DC","rejection_reason":"worse_lead_time","explanation":"1-2 sentences with numbers."}]}'
 

@@ -56,6 +56,10 @@ const METRIC_FIELDS = [
   { value: 'dest_current_stock', label: 'Dest Stock' },
   { value: 'source_forecast_qty', label: 'Source Forecast' },
   { value: 'dest_forecast_qty', label: 'Dest Forecast' },
+  { value: 'gmv_protected', label: 'GMV Protected' },
+  { value: 'margin_saved', label: 'Margin Saved' },
+  { value: 'transfer_cost', label: 'Transfer Cost' },
+  { value: 'net_benefit', label: 'Net Benefit' },
   { value: 'count', label: 'Count' },
 ]
 
@@ -234,7 +238,7 @@ export default function PivotBuilderSection({ recommendations, model }: PivotBui
         `User wants this pivot table: "${prompt.trim()}"
 
 Available dimensions (use exact values): sku, source_node, source_node_name, dest_node, dest_node_name, status, dispatch_date, arrival_date
-Available metrics: transfer_qty, priority_score, dest_projected_doh_before, dest_projected_doh_after, source_doh_after_transfer, source_current_stock, dest_current_stock, source_forecast_qty, dest_forecast_qty, count
+Available metrics: transfer_qty, priority_score, dest_projected_doh_before, dest_projected_doh_after, source_doh_after_transfer, source_current_stock, dest_current_stock, source_forecast_qty, dest_forecast_qty, gmv_protected, margin_saved, transfer_cost, net_benefit, count
 Valid aggregations: sum, avg, count, min, max
 
 Return ONLY this JSON (no markdown, no explanation):

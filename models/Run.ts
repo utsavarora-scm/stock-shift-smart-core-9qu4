@@ -8,7 +8,21 @@ const RunSchema = new mongoose.Schema({
   input_file_summary: { type: String, default: '' },
   total_recommendations: { type: Number, default: 0 },
   total_exceptions: { type: Number, default: 0 },
+  total_insights: { type: Number, default: 0 },
+  total_candidates: { type: Number, default: 0 },
+  total_plan_lines: { type: Number, default: 0 },
   status: { type: String, default: 'pending' },
+  run_version: { type: String, default: 'v1' },
+  base_run_id: { type: String, default: '' },
+  scenario_id: { type: String, default: '' },
+  input_manifest: { type: mongoose.Schema.Types.Mixed, default: {} },
+  feature_flags: { type: mongoose.Schema.Types.Mixed, default: {} },
+  objective_config: { type: mongoose.Schema.Types.Mixed, default: {} },
+  optimizer_status: { type: String, default: '' },
+  gmv_protected: { type: Number, default: 0 },
+  margin_saved: { type: Number, default: 0 },
+  transfer_cost: { type: Number, default: 0 },
+  net_benefit: { type: Number, default: 0 },
 })
 
 export default async function getRunModel() {

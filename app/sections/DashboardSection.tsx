@@ -7,7 +7,8 @@ import { Badge } from '@/components/ui/badge'
 import { Progress } from '@/components/ui/progress'
 import { Loader2, Upload, FileText, CheckCircle2, AlertTriangle, X, BarChart3, Clock, Inbox, AlertCircle, Download, SlidersHorizontal, BookOpen } from 'lucide-react'
 import { parseCsv, rebalance } from '@/lib/rebalancer'
-import { buildEffectiveInputs, enrichV2Result, normalizeAdvancedInputs, summarizeV2 } from '@/lib/planningV2'
+import { buildEffectiveInputs, detectDataQualityFlags, enrichV2Result, normalizeAdvancedInputs, summarizeV2 } from '@/lib/planningV2'
+import { computeFulfillment } from '@/lib/fulfillment'
 import { V2_CSV_TEMPLATES, V2_INPUT_GUIDE, templateToCsv } from '@/lib/v2InputGuide'
 import type { AdvancedRawInputs, ClusterRow, ForecastRow, InventoryRow, LeadTimeRow, NormRow, ParsedInputs, ValidationIssue } from '@/lib/types'
 
@@ -63,6 +64,7 @@ const ADVANCED_CSV_CONFIGS: Omit<CsvFile, 'file' | 'valid' | 'error'>[] = [
   { name: 'warehouse_capacity', label: 'Warehouse Capacity', requiredColumns: ['node_id', 'date'] },
   { name: 'category_mix_constraints', label: 'Category Mix Constraints', requiredColumns: ['node_id', 'period_type', 'period_start', 'category', 'direction'] },
   { name: 'lane_overrides', label: 'Lane Overrides', requiredColumns: ['source_node_id', 'dest_node_id'] },
+  { name: 'sku_master', label: 'SKU Master', requiredColumns: ['sku'] },
 ]
 
 function downloadText(filename: string, text: string, type = 'text/plain;charset=utf-8') {
@@ -163,9 +165,14 @@ export default function DashboardSection({
         leadTimes: parsed['lead_times'] as LeadTimeRow[],
       }
       const planning = normalizeAdvancedInputs(advancedRaw)
+      // Censored-demand / missing-SOH detection runs on the ORIGINAL snapshot, before
+      // pipeline supply is folded in (PRD §7.3). Flags feed insights + confidence capping.
+      planning.data_quality_flags = detectDataQualityFlags(inputs)
       setAdvancedIssues(planning.validation_issues)
       const effectiveInputs = buildEffectiveInputs(inputs, planning)
       const { recommendations: top50, exceptions: localExceptions } = rebalance(effectiveInputs)
+      // Fulfillment simulation + NodeState snapshot on post-pipeline effective stock (PRD §4.5).
+      const { fulfillment, nodeStates } = computeFulfillment(effectiveInputs, planning)
 
       setGenStep(3)
       setGenProgress('Saving to database...')
@@ -174,6 +181,15 @@ export default function DashboardSection({
         ...csvFiles.map(f => `${f.label}: ${f.file?.name || 'N/A'}`),
         ...advancedFiles.filter(f => f.file).map(f => `${f.label}: ${f.file?.name || 'N/A'}`),
       ].join('; ')
+      // Capture the prior latest run for day-over-day deltas on the Briefing (PRD §4.6, §8.6).
+      let prevRunId = ''
+      try {
+        const prevRes = await fetch('/api/runs', { credentials: 'include' })
+        const prevData = await prevRes.json()
+        if (prevData?.success && Array.isArray(prevData.data) && prevData.data.length > 0) {
+          prevRunId = [...prevData.data].sort((a: any, b: any) => new Date(b.run_timestamp).getTime() - new Date(a.run_timestamp).getTime())[0]?._id || ''
+        }
+      } catch {}
       const runRes = await fetch('/api/runs', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -215,8 +231,12 @@ export default function DashboardSection({
         planning,
         recommendations: top50,
         exceptions: localExceptions,
+        hierarchyDerived: fulfillment.hierarchy_derived,
       })
       const summary = summarizeV2(v2.recommendations, v2.insights, v2.candidates)
+      // Command-center run aggregates so the Briefing loads from the last run offline (PRD §4.6).
+      const totalExcessValue = nodeStates.reduce((s, n) => s + (n.excess_value || 0), 0)
+      const totalRiskValue = nodeStates.reduce((s, n) => s + (n.risk_value || 0), 0)
       await fetch('/api/runs', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -225,6 +245,15 @@ export default function DashboardSection({
           id: runId,
           total_exceptions: v2.insights.length,
           ...summary,
+          cluster_fulfillment_pct: fulfillment.cluster_fulfillment_pct,
+          zonal_fulfillment_pct: fulfillment.zonal_fulfillment_pct,
+          availability_pct: fulfillment.availability_pct,
+          total_excess_value: Math.round(totalExcessValue * 100) / 100,
+          total_risk_value: Math.round(totalRiskValue * 100) / 100,
+          total_nodestates: nodeStates.length,
+          hierarchy_derived: fulfillment.hierarchy_derived,
+          zone_rollups: { per_zone: fulfillment.per_zone, per_cluster: fulfillment.per_cluster, zone_tier_availability: fulfillment.zone_tier_availability },
+          prev_run_id: prevRunId || '',
         }),
       })
 
@@ -263,6 +292,16 @@ export default function DashboardSection({
           headers: { 'Content-Type': 'application/json' },
           credentials: 'include',
           body: JSON.stringify(v2.candidates.map(c => ({ ...c, run_id: runId }))),
+        })
+      }
+      // Persist the NodeState snapshot (non-healthy positions) so Briefing + Excess Radar
+      // work from the last saved run with no re-upload (PRD §4.3).
+      if (nodeStates.length > 0) {
+        await fetch('/api/node-states', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify(nodeStates.map(n => ({ ...n, run_id: runId }))),
         })
       }
 
@@ -325,7 +364,7 @@ export default function DashboardSection({
         <CardHeader className="pb-2 flex flex-row items-center justify-between">
           <CardTitle className="text-sm font-semibold">Upload CSV Files</CardTitle>
           <div className="flex items-center gap-3">
-            <a href="#" onClick={(e) => { e.preventDefault(); const files = ['cluster_definition','inventory_snapshot','holding_norms','demand_forecast','lead_times']; files.forEach(f => { const a = document.createElement('a'); a.href = `/samples/${f}.csv`; a.download = `${f}.csv`; a.click() }) }} className="flex items-center gap-1.5 text-xs text-primary hover:underline cursor-pointer">
+            <a href="#" onClick={(e) => { e.preventDefault(); const files = ['cluster_definition','inventory_snapshot','holding_norms','demand_forecast','lead_times','sku_master']; files.forEach(f => { const a = document.createElement('a'); a.href = `/samples/${f}.csv`; a.download = `${f}.csv`; a.click() }) }} className="flex items-center gap-1.5 text-xs text-primary hover:underline cursor-pointer">
               <Download className="w-3.5 h-3.5" />Download Samples
             </a>
             <button onClick={() => downloadText('v2_input_upload_guide.md', V2_INPUT_GUIDE)} className="flex items-center gap-1.5 text-xs text-primary hover:underline">

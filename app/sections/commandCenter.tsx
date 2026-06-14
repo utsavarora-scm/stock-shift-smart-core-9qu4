@@ -1,0 +1,143 @@
+'use client'
+
+/**
+ * Shared building blocks for the Command Center screens (Briefing, Stockout Watch, Excess Radar).
+ * Global filter state, option derivation, row matching, and formatting all live here so the
+ * three screens stay consistent (PRD §5). Metric definitions come from lib/metrics.ts.
+ */
+
+import React from 'react'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+
+export interface GlobalFilters {
+  bu: string
+  vertical: string
+  category: string
+  seller_type: string
+  zone: string
+}
+
+export const EMPTY_FILTERS: GlobalFilters = { bu: 'all', vertical: 'all', category: 'all', seller_type: 'all', zone: 'all' }
+
+const FILTER_DIMS: Array<{ key: keyof GlobalFilters; label: string; rowKeys: string[] }> = [
+  { key: 'bu', label: 'Business Unit', rowKeys: ['bu'] },
+  { key: 'vertical', label: 'Vertical', rowKeys: ['vertical'] },
+  { key: 'category', label: 'Category', rowKeys: ['category'] },
+  { key: 'seller_type', label: 'Seller Type', rowKeys: ['seller_type'] },
+  // Zone can live on different keys depending on the row type (NodeState vs Recommendation).
+  { key: 'zone', label: 'Zone', rowKeys: ['zone', 'dest_zone'] },
+]
+
+/** Derive the available option list for each dimension from whatever rows we have. */
+export function deriveFilterOptions(rows: any[]): Record<keyof GlobalFilters, string[]> {
+  const out: Record<keyof GlobalFilters, Set<string>> = {
+    bu: new Set(), vertical: new Set(), category: new Set(), seller_type: new Set(), zone: new Set(),
+  }
+  rows.forEach(r => {
+    FILTER_DIMS.forEach(dim => {
+      for (const rk of dim.rowKeys) {
+        const v = r?.[rk]
+        if (v !== undefined && v !== null && String(v).trim() !== '') { out[dim.key].add(String(v)); break }
+      }
+    })
+  })
+  return {
+    bu: Array.from(out.bu).sort(), vertical: Array.from(out.vertical).sort(),
+    category: Array.from(out.category).sort(), seller_type: Array.from(out.seller_type).sort(),
+    zone: Array.from(out.zone).sort(),
+  }
+}
+
+/** Does a row pass the active filters? Unknown dimension on the row = passes (don't hide). */
+export function matchesFilters(row: any, filters: GlobalFilters): boolean {
+  for (const dim of FILTER_DIMS) {
+    const sel = filters[dim.key]
+    if (sel === 'all') continue
+    let val: string | undefined
+    for (const rk of dim.rowKeys) {
+      if (row?.[rk] !== undefined && String(row[rk]).trim() !== '') { val = String(row[rk]); break }
+    }
+    if (val !== undefined && val !== sel) return false
+  }
+  return true
+}
+
+export function activeFilterCount(filters: GlobalFilters): number {
+  return Object.values(filters).filter(v => v !== 'all').length
+}
+
+export function GlobalFilterBar({ filters, setFilters, options }: {
+  filters: GlobalFilters
+  setFilters: (f: GlobalFilters) => void
+  options: Record<keyof GlobalFilters, string[]>
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-2 px-6 py-2.5 border-b border-border bg-card/50">
+      <span className="text-[11px] font-medium text-muted-foreground mr-1">Filter</span>
+      {FILTER_DIMS.map(dim => {
+        const opts = options[dim.key]
+        if (!opts || opts.length === 0) return null // hide dimensions with no data — never fake
+        return (
+          <Select key={dim.key} value={filters[dim.key]} onValueChange={v => setFilters({ ...filters, [dim.key]: v })}>
+            <SelectTrigger className="h-7 text-xs w-auto min-w-[110px] rounded-sm">
+              <SelectValue placeholder={dim.label} />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">{dim.label}: All</SelectItem>
+              {opts.map(o => <SelectItem key={o} value={o}>{o}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        )
+      })}
+      {activeFilterCount(filters) > 0 && (
+        <button onClick={() => setFilters(EMPTY_FILTERS)} className="text-[11px] text-primary hover:underline ml-1">
+          Clear ({activeFilterCount(filters)})
+        </button>
+      )}
+    </div>
+  )
+}
+
+// ── Formatting (shared) ──────────────────────────────────────────────────────
+
+/** Indian-style currency abbreviation: ₹1.4Cr, ₹8.9L, ₹4,200. */
+export function fmtCurrency(n?: number): string {
+  if (n === undefined || n === null || !isFinite(n)) return '—'
+  const abs = Math.abs(n)
+  if (abs >= 1e7) return `₹${(n / 1e7).toFixed(2)}Cr`
+  if (abs >= 1e5) return `₹${(n / 1e5).toFixed(1)}L`
+  return `₹${Math.round(n).toLocaleString('en-IN')}`
+}
+
+export function fmtNum(n?: number): string {
+  if (n === undefined || n === null || !isFinite(n)) return '—'
+  return Math.round(n).toLocaleString('en-IN')
+}
+
+export function fmtPct(n?: number, digits = 1): string {
+  if (n === undefined || n === null || !isFinite(n)) return '—'
+  return `${n.toFixed(digits)}%`
+}
+
+/** Health color for an availability/fulfillment percentage. */
+export function healthClass(pct: number): string {
+  if (pct >= 95) return 'text-emerald-600'
+  if (pct >= 80) return 'text-amber-600'
+  return 'text-red-600'
+}
+
+export function healthBg(pct: number): string {
+  if (pct >= 95) return 'bg-emerald-500'
+  if (pct >= 80) return 'bg-amber-500'
+  return 'bg-red-500'
+}
+
+export function confidenceClass(c?: number): string {
+  if (c === undefined) return 'text-muted-foreground'
+  if (c >= 0.66) return 'text-emerald-600'
+  if (c >= 0.33) return 'text-amber-600'
+  return 'text-red-600'
+}
+
+/** Service-target reference line for the fulfillment metric strip (PRD §5). */
+export const FULFILLMENT_TARGET_PCT = 95

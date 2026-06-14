@@ -1,11 +1,11 @@
-node_id,node_name,node_type,cluster_id,latitude,longitude
-N001,Mumbai Central Warehouse,warehouse,C01,19.0760,72.8777
-N002,Delhi Distribution Hub,distribution_center,C01,28.6139,77.2090
-N003,Bangalore Mega Store,store,C02,12.9716,77.5946
-N004,Chennai Regional Depot,warehouse,C02,13.0827,80.2707
-N005,Hyderabad Fulfillment Center,distribution_center,C03,17.3850,78.4867
-N006,Pune Retail Outlet,store,C01,18.5204,73.8567
-N007,Kolkata Storage Facility,warehouse,C03,22.5726,88.3639
-N008,Ahmedabad Mini Hub,distribution_center,C01,23.0225,72.5714
-N009,Jaipur City Store,store,C03,,
-N010,Lucknow Logistics Park,warehouse,C02,,
+node_id,node_name,node_type,cluster_id,latitude,longitude,zone,tier,parent_node_id
+N001,Mumbai Deep Reserve,distribution_center,CL-MUM,19.0760,72.8777,West,deep,
+N002,Delhi Deep Reserve,distribution_center,CL-DEL,28.6139,77.2090,North,deep,
+N003,Bangalore Deep Reserve,distribution_center,CL-BLR,12.9716,77.5946,South,deep,
+N004,Kolkata Deep Reserve,distribution_center,CL-KOL,22.5726,88.3639,East,deep,
+N005,Pune Forward,store,CL-PUN,18.5204,73.8567,West,forward,N001
+N006,Nagpur Forward,store,CL-NAG,21.1458,79.0882,West,forward,N001
+N007,Lucknow Forward,warehouse,CL-LKO,26.8467,80.9462,North,forward,N002
+N008,Jaipur Forward,store,CL-JAI,26.9124,75.7873,North,forward,N002
+N009,Coimbatore Forward,store,CL-COI,11.0168,76.9558,South,forward,N003
+N010,Patna Forward,warehouse,CL-PAT,25.5941,85.1376,East,forward,N004

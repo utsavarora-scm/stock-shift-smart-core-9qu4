@@ -11,6 +11,7 @@ import type {
   NormalizedLaneOverride,
   NormalizedScheduledPo,
   NormalizedSkuEconomics,
+  NormalizedSkuMaster,
   NormalizedWarehouseCapacity,
   ParsedInputs,
   PlanningInputV2,
@@ -18,10 +19,15 @@ import type {
   Recommendation,
   RecommendationCandidate,
   ScheduledPoRow,
+  SkuDimensions,
   SkuEconomicsRow,
+  SkuMasterRow,
+  DataQualityFlag,
   ValidationIssue,
   WarehouseCapacityRow,
 } from './types'
+
+import { buildDecisionBrief } from './decisionBrief'
 
 const OPEN_STATUSES = new Set(['', 'open', 'scheduled', 'confirmed', 'in_transit', 'released'])
 const DEFAULT_INTRA_COST = 4
@@ -213,6 +219,26 @@ function normalizeEconomics(rows: SkuEconomicsRow[] = [], issues: ValidationIssu
   })
 }
 
+function normalizeSkuMaster(rows: SkuMasterRow[] = [], issues: ValidationIssue[]): NormalizedSkuMaster[] {
+  return rows.flatMap((row, idx) => {
+    const r = idx + 2
+    if (!blankToUndefined(row.sku)) {
+      issues.push(issue('error', 'sku_master.csv', 'Row skipped. sku is required.', r, 'sku'))
+      return []
+    }
+    return [{
+      sku: row.sku.trim(),
+      bu: blankToUndefined(row.bu),
+      vertical: blankToUndefined(row.vertical),
+      category: blankToUndefined(row.category),
+      seller_type: blankToUndefined(row.seller_type),
+      seller_id: blankToUndefined(row.seller_id),
+      brand: blankToUndefined(row.brand),
+      description: blankToUndefined(row.description),
+    }]
+  })
+}
+
 function normalizeCapacity(rows: WarehouseCapacityRow[] = [], issues: ValidationIssue[]): NormalizedWarehouseCapacity[] {
   return rows.flatMap((row, idx) => {
     const r = idx + 2
@@ -284,8 +310,72 @@ export function normalizeAdvancedInputs(raw: AdvancedRawInputs = {}, matchedPlan
     warehouse_capacity: normalizeCapacity(raw.warehouse_capacity, validation_issues),
     category_mix_constraints: normalizeMix(raw.category_mix_constraints, validation_issues),
     lane_overrides: normalizeLaneOverrides(raw.lane_overrides, validation_issues),
+    sku_master: normalizeSkuMaster(raw.sku_master, validation_issues),
+    data_quality_flags: [],
     validation_issues,
   }
+}
+
+/**
+ * Resolve SKU dimensions for denormalization (PRD §4.4). SKU Master is canonical;
+ * category falls back to sku_economics. A SKU absent from both reads as "Unmapped".
+ */
+export function buildSkuDimensionLookup(planning: PlanningInputV2): (sku: string) => SkuDimensions {
+  const masterBySku = new Map(planning.sku_master.map(m => [m.sku, m]))
+  const economicsBySku = new Map(planning.sku_economics.map(e => [e.sku, e]))
+  return (sku: string): SkuDimensions => {
+    const m = masterBySku.get(sku)
+    const e = economicsBySku.get(sku)
+    const inMaster = !!m
+    return {
+      bu: m?.bu ?? (inMaster ? undefined : 'Unmapped'),
+      vertical: m?.vertical ?? (inMaster ? undefined : 'Unmapped'),
+      category: m?.category ?? e?.category ?? (inMaster ? undefined : 'Unmapped'),
+      seller_type: m?.seller_type ?? (inMaster ? undefined : 'Unmapped'),
+      seller_id: m?.seller_id ?? (inMaster ? undefined : 'Unmapped'),
+    }
+  }
+}
+
+/**
+ * Detect censored-demand / missing-SOH signatures from the snapshot (PRD §7.3, Phase 0).
+ * With single-snapshot inputs we can only flag what the snapshot reveals; full reconstruction
+ * is gated on time-series history (PRD §8.8). Flagged SKU-nodes are excluded from rate trust
+ * and hard-cap recommendation confidence — never silently zeroed.
+ */
+export function detectDataQualityFlags(inputs: ParsedInputs): DataQualityFlag[] {
+  const flags: DataQualityFlag[] = []
+  const stockMap = new Map<string, number>()
+  inputs.inventory.forEach(inv => stockMap.set(key(inv.node_id, inv.sku), Number(inv.current_stock || 0)))
+
+  const demandByKey = new Map<string, number>()
+  inputs.forecast.forEach(f => {
+    const k = key(f.node_id, f.sku)
+    demandByKey.set(k, (demandByKey.get(k) || 0) + Number(f.forecast_qty || 0))
+  })
+
+  const seen = new Set<string>()
+  demandByKey.forEach((demand, k) => {
+    seen.add(k)
+    const [node_id, sku] = k.split('__')
+    const hasStockRow = stockMap.has(k)
+    const stock = stockMap.get(k) ?? 0
+    if (!hasStockRow) {
+      flags.push({ flag_type: 'missing_soh_window', node_id, sku, detail: 'Forecast present but no inventory row — stock-on-hand unknown; demand signal may be censored.' })
+    } else if (stock <= 0 && demand > 0) {
+      flags.push({ flag_type: 'lost_sales_suspected', node_id, sku, detail: 'Zero on-hand with positive forecast — observed sell-through likely truncated (lost sales).' })
+    }
+  })
+
+  stockMap.forEach((stock, k) => {
+    if (seen.has(k)) return
+    if (stock > 0) {
+      const [node_id, sku] = k.split('__')
+      flags.push({ flag_type: 'zero_demand_with_stock', node_id, sku, detail: 'Stock on hand with no forecast demand — possible dead stock or missing demand signal.' })
+    }
+  })
+
+  return flags
 }
 
 function key(node: string, sku: string): string {
@@ -427,12 +517,35 @@ export function enrichV2Result(params: {
   planning: PlanningInputV2
   recommendations: Recommendation[]
   exceptions: RebalanceException[]
+  hierarchyDerived?: boolean
 }): { recommendations: Recommendation[]; insights: RebalanceException[]; candidates: RecommendationCandidate[] } {
   const { runId, scenarioId, planning } = params
   const economicsBySku = new Map(planning.sku_economics.map(e => [e.sku, e]))
   const economicsUploaded = planning.sku_economics.length > 0
   const laneOverrideByKey = new Map(planning.lane_overrides.map(l => [laneKey(l.source_node_id, l.dest_node_id), l]))
   const today = new Date()
+
+  // ── Decision-quality denormalization context (PRD §4.4, §7.5) ─────────────
+  const dimsFor = buildSkuDimensionLookup(planning)
+  const masterUploaded = planning.sku_master.length > 0
+  const masterSkus = new Set(planning.sku_master.map(m => m.sku))
+  const hierarchyDerived = params.hierarchyDerived ?? false
+  // node → { zone, tier } from cluster_definition (explicit values only here).
+  const nodeHier = new Map(params.inputs.clusters.map(c => {
+    const t = (c.tier || '').trim().toLowerCase()
+    return [c.node_id, { zone: blankToUndefined(c.zone), tier: (t === 'deep' || t === 'forward') ? (t as 'deep' | 'forward') : undefined }]
+  }))
+  // dest (node,sku) → avg daily demand and norm DOH.
+  const demandSumByKey = new Map<string, number>()
+  const demandDaysByKey = new Map<string, Set<string>>()
+  params.inputs.forecast.forEach(f => {
+    const k = key(f.node_id, f.sku)
+    demandSumByKey.set(k, (demandSumByKey.get(k) || 0) + Number(f.forecast_qty || 0))
+    if (!demandDaysByKey.has(k)) demandDaysByKey.set(k, new Set())
+    demandDaysByKey.get(k)!.add(f.date)
+  })
+  const normByKey = new Map(params.inputs.norms.map(n => [key(n.node_id, n.sku), Number(n.min_doh || 0)]))
+  const dqFlagByKey = new Map(planning.data_quality_flags.map(f => [key(f.node_id, f.sku), f.flag_type]))
 
   const insights: RebalanceException[] = params.exceptions.map(ex => ({
     ...ex,
@@ -654,6 +767,23 @@ export function enrichV2Result(params: {
       reason_codes: ['baseline_no_action'],
     })
 
+    // ── Denormalize dimensions + hierarchy, build DecisionBrief (PRD §4.4, §7.5) ──
+    const destDims = dimsFor(rec.sku)
+    const destKey = key(rec.dest_node, rec.sku)
+    const destAvgDaily = (demandSumByKey.get(destKey) || 0) / (demandDaysByKey.get(destKey)?.size || 1)
+    const destNormDoh = normByKey.get(destKey) ?? 0
+    const groupCandidates = candidates.filter(c => c.alternative_group_uid === groupUid)
+    const brief = buildDecisionBrief({
+      rec: { ...rec, insight_types: Array.from(new Set(recInsights)) },
+      candidates: groupCandidates,
+      destAvgDailyDemand: destAvgDaily,
+      destNormDoh,
+      hasAsp: econ?.asp !== undefined,
+      isUnmapped: masterUploaded && !masterSkus.has(rec.sku),
+      hierarchyDerived,
+      dataQualityFlag: dqFlagByKey.get(destKey),
+    })
+
     return {
       ...rec,
       run_id: runId,
@@ -668,7 +798,18 @@ export function enrichV2Result(params: {
       net_benefit: netBenefit !== undefined ? Math.round(netBenefit * 100) / 100 : undefined,
       lane_cost_per_unit: laneCost,
       insight_types: Array.from(new Set(recInsights)),
-      candidate_actions: candidates.filter(c => c.alternative_group_uid === groupUid),
+      candidate_actions: groupCandidates,
+      // dimensions + hierarchy
+      bu: destDims.bu, vertical: destDims.vertical, category: destDims.category,
+      seller_type: destDims.seller_type, seller_id: destDims.seller_id,
+      source_zone: nodeHier.get(rec.source_node)?.zone, dest_zone: nodeHier.get(rec.dest_node)?.zone,
+      source_tier: nodeHier.get(rec.source_node)?.tier, dest_tier: nodeHier.get(rec.dest_node)?.tier,
+      // decision-quality
+      decision_brief: brief.decision_brief,
+      confidence: brief.confidence,
+      reversibility: brief.reversibility,
+      value: brief.value,
+      auto_execute_eligible: brief.auto_execute_eligible,
     }
   })
 
@@ -684,6 +825,29 @@ export function enrichV2Result(params: {
       undefined,
       'data_quality',
     )))
+
+  // Censored-demand / missing-SOH summary (PRD §7.3). One bounded insight per flag type
+  // so the planner sees the biased-demand universe without flooding at 100K-SKU scale.
+  const flagsByType = new Map<string, number>()
+  planning.data_quality_flags.forEach(f => flagsByType.set(f.flag_type, (flagsByType.get(f.flag_type) || 0) + 1))
+  const FLAG_COPY: Record<string, { desc: string; action: string }> = {
+    lost_sales_suspected: { desc: 'SKU-nodes with zero on-hand and positive forecast — observed demand is likely censored (lost sales).', action: 'Treat demand for these as a lower bound; reconstruct true demand when sales history is available (PRD §7.3).' },
+    missing_soh_window: { desc: 'SKU-nodes with forecast but no inventory record — stock-on-hand is unknown.', action: 'Exclude from rate trust until stock data is supplied; do not treat missing as zero.' },
+    zero_demand_with_stock: { desc: 'SKU-nodes holding stock with no forecast demand — possible dead stock or a missing demand signal.', action: 'Validate the demand feed; candidates for liquidation review.' },
+  }
+  flagsByType.forEach((count, type) => {
+    const copy = FLAG_COPY[type]
+    insights.push(makeInsight(
+      'bad_master_data',
+      '',
+      `data_quality:${type}`,
+      `${count} ${copy?.desc || type}`,
+      'medium',
+      copy?.action || 'Review flagged SKU-nodes.',
+      undefined,
+      'data_quality',
+    ))
+  })
 
   return { recommendations: enriched, insights, candidates }
 }

@@ -43,6 +43,15 @@ export const V2_CSV_TEMPLATES: CsvTemplate[] = [
     ],
   },
   {
+    name: 'SKU Master',
+    filename: 'sku_master.csv',
+    headers: ['sku', 'bu', 'vertical', 'category', 'seller_type', 'seller_id', 'brand', 'description'],
+    sampleRows: [
+      ['SKU-A1001', 'Electronics', 'Mobiles', 'smartphones', 'FBF', 'SLR-001', 'Acme', 'Acme 5G Smartphone 128GB'],
+      ['SKU-B2050', 'Home', 'Kitchen', 'cookware', 'Marketplace', 'SLR-114', 'HomeCo', 'Non-stick Frying Pan 24cm'],
+    ],
+  },
+  {
     name: 'Warehouse Capacity',
     filename: 'warehouse_capacity.csv',
     headers: ['node_id', 'date', 'outbound_capacity_units', 'inbound_capacity_units'],
@@ -155,6 +164,19 @@ Fallbacks:
 - Blank vendor_lead_days disables vendor replenishment alternatives.
 
 pack_size, moq, and vendor_lead_days do not compute transfer quantity. They apply only to vendor replenishment alternatives.
+
+## sku_master.csv
+
+Required column when uploaded: sku.
+
+Optional columns: bu, vertical, category, seller_type, seller_id, brand, description.
+
+This is the canonical source of SKU dimensions used for filtering and rollups across the command-center views (Briefing, Stockout Watch, Excess Radar). Filter hierarchy is BU > vertical > category, with seller_type / seller_id as independent dimensions.
+
+Fallbacks:
+
+- Missing category falls back to the category in sku_economics.csv.
+- A SKU present in inventory/forecast but absent from sku_master is bucketed as "Unmapped" across all dimensions and excluded from value-weighted metrics. It is still shown — never silently dropped.
 
 ## warehouse_capacity.csv
 

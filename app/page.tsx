@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState, useEffect, useCallback } from 'react'
+import React, { useState, useEffect, useCallback, useMemo } from 'react'
 // Auth removed for v1 - app is open access
 import { callAIAgent } from '@/lib/aiAgent'
 import { Button } from '@/components/ui/button'
@@ -11,7 +11,7 @@ import { Separator } from '@/components/ui/separator'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Card, CardContent } from '@/components/ui/card'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { LayoutDashboard, List, History, ChevronLeft, ChevronRight, BarChart3, Table, ArrowLeftRight, FlaskConical, Settings2, Activity } from 'lucide-react'
+import { LayoutDashboard, List, History, ChevronLeft, ChevronRight, BarChart3, Table, ArrowLeftRight, FlaskConical, Settings2, Activity, Sunrise, AlertTriangle, PackageX } from 'lucide-react'
 import DashboardSection from './sections/DashboardSection'
 import RecommendationsSection from './sections/RecommendationsSection'
 import HistorySection from './sections/HistorySection'
@@ -21,6 +21,10 @@ import CompareSection from './sections/CompareSection'
 import ScenariosSection from './sections/ScenariosSection'
 import OptimizedPlanSection from './sections/OptimizedPlanSection'
 import ControlTowerSection from './sections/ControlTowerSection'
+import BriefingSection from './sections/BriefingSection'
+import StockoutWatchSection from './sections/StockoutWatchSection'
+import ExcessRadarSection from './sections/ExcessRadarSection'
+import { GlobalFilterBar, type GlobalFilters, EMPTY_FILTERS, deriveFilterOptions, fmtPct, healthClass, FULFILLMENT_TARGET_PCT } from './sections/commandCenter'
 
 const AGENT_1_ID = 'recommendation-reasoning'
 const AGENT_2_ID = 'exception-analysis'
@@ -73,17 +77,28 @@ class ErrorBoundary extends React.Component<
 
 // Auth removed for v1 - no login screen needed
 
-const NAV_ITEMS = [
-  { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  { id: 'recommendations', label: 'Recommendations', icon: List },
-  { id: 'scenarios', label: 'Scenarios', icon: FlaskConical },
-  { id: 'optimized', label: 'Optimized Plan', icon: Settings2 },
-  { id: 'control', label: 'Control Tower', icon: Activity },
-  { id: 'visualizations', label: 'Visualizations', icon: BarChart3 },
-  { id: 'pivot', label: 'Pivot Builder', icon: Table },
-  { id: 'history', label: 'History', icon: History },
-  { id: 'compare', label: 'Compare', icon: ArrowLeftRight },
+const NAV_GROUPS = [
+  { group: 'Command Center', items: [
+    { id: 'briefing', label: 'Briefing', icon: Sunrise },
+    { id: 'stockout', label: 'Stockout Watch', icon: AlertTriangle },
+    { id: 'excess', label: 'Excess Radar', icon: PackageX },
+    { id: 'control', label: 'Control Tower', icon: Activity },
+  ] },
+  { group: 'Planning', items: [
+    { id: 'dashboard', label: 'Data & Run', icon: LayoutDashboard },
+    { id: 'recommendations', label: 'Recommendations', icon: List },
+    { id: 'scenarios', label: 'Scenarios', icon: FlaskConical },
+    { id: 'optimized', label: 'Optimized Plan', icon: Settings2 },
+  ] },
+  { group: 'Analytics', items: [
+    { id: 'visualizations', label: 'Visualizations', icon: BarChart3 },
+    { id: 'pivot', label: 'Pivot Builder', icon: Table },
+    { id: 'history', label: 'History', icon: History },
+    { id: 'compare', label: 'Compare', icon: ArrowLeftRight },
+  ] },
 ]
+// Screens that get the persistent metric strip + global filter bar.
+const COMMAND_CENTER_SCREENS = new Set(['briefing', 'stockout', 'excess'])
 
 const AGENTS = [
   { id: AGENT_1_ID, name: 'Recommendation Reasoning', purpose: 'Generates business reasoning for transfers' },
@@ -91,7 +106,7 @@ const AGENTS = [
 ]
 
 export default function Page() {
-  const [screen, setScreen] = useState('dashboard')
+  const [screen, setScreen] = useState('briefing')
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [activeAgentId, setActiveAgentId] = useState<string | null>(null)
   const [useSample, setUseSample] = useState(false)
@@ -101,6 +116,12 @@ export default function Page() {
   const [currentRunId, setCurrentRunId] = useState<string | null>(null)
   const [recommendations, setRecommendations] = useState<any[]>([])
   const [exceptions, setExceptions] = useState<any[]>([])
+  // Command-center state (PRD §5/§6): the loaded run object, its predecessor (for deltas),
+  // the NodeState snapshot, and the global filter selection.
+  const [currentRun, setCurrentRun] = useState<any | null>(null)
+  const [prevRun, setPrevRun] = useState<any | null>(null)
+  const [nodeStates, setNodeStates] = useState<any[]>([])
+  const [filters, setFilters] = useState<GlobalFilters>(EMPTY_FILTERS)
   const [flaggingExceptions, setFlaggingExceptions] = useState(false)
   const [viewingRunId, setViewingRunId] = useState<string | null>(null)
   const [compareInitialRunId, setCompareInitialRunId] = useState<string | null>(null)
@@ -110,16 +131,19 @@ export default function Page() {
   const [genProgress, setGenProgress] = useState('')
   const [model, setModel] = useState('anthropic/claude-3.5-haiku')
 
-  const loadRuns = useCallback(async () => {
+  const loadRuns = useCallback(async (): Promise<any[]> => {
     setRunsLoading(true)
+    let sorted: any[] = []
     try {
       const res = await fetch('/api/runs', { credentials: 'include' })
       const data = await res.json()
       if (data?.success && Array.isArray(data.data)) {
-        setRuns(data.data.sort((a: any, b: any) => new Date(b.run_timestamp).getTime() - new Date(a.run_timestamp).getTime()))
+        sorted = [...data.data].sort((a: any, b: any) => new Date(b.run_timestamp).getTime() - new Date(a.run_timestamp).getTime())
+        setRuns(sorted)
       }
     } catch {}
     setRunsLoading(false)
+    return sorted
   }, [])
 
   const loadRecommendations = useCallback(async (runId: string) => {
@@ -146,6 +170,32 @@ export default function Page() {
     } catch {}
   }, [])
 
+  const loadNodeStates = useCallback(async (runId: string) => {
+    try {
+      const res = await fetch(`/api/node-states?run_id=${runId}`, { credentials: 'include' })
+      const data = await res.json()
+      if (data?.success && Array.isArray(data.data)) setNodeStates(data.data)
+      else setNodeStates([])
+    } catch { setNodeStates([]) }
+  }, [])
+
+  // Load the full command-center dataset for a run: run object + predecessor + recs/insights/node-states.
+  const loadCommandCenter = useCallback(async (runList: any[]) => {
+    if (!Array.isArray(runList) || runList.length === 0) {
+      setCurrentRun(null); setPrevRun(null); setNodeStates([]); return
+    }
+    const sorted = [...runList].sort((a, b) => new Date(b.run_timestamp).getTime() - new Date(a.run_timestamp).getTime())
+    const latest = sorted[0]
+    setCurrentRun(latest)
+    setCurrentRunId(latest._id)
+    setPrevRun(latest.prev_run_id ? (sorted.find(r => r._id === latest.prev_run_id) || sorted[1] || null) : (sorted[1] || null))
+    await Promise.all([
+      loadRecommendations(latest._id),
+      loadExceptions(latest._id),
+      loadNodeStates(latest._id),
+    ])
+  }, [loadRecommendations, loadExceptions, loadNodeStates])
+
   const fetchRecsForRun = useCallback(async (runId: string): Promise<any[]> => {
     try {
       const res = await fetch(`/api/recommendations?run_id=${runId}`, { credentials: 'include' })
@@ -170,7 +220,8 @@ export default function Page() {
     setScreen('recommendations')
   }, [loadRecommendations, loadExceptions, loadRuns])
 
-  useEffect(() => { loadRuns() }, [loadRuns])
+  // On mount: load runs and hydrate the command center from the most recent run (PRD §6.1).
+  useEffect(() => { loadRuns().then(r => loadCommandCenter(r)) }, [loadRuns, loadCommandCenter])
 
   useEffect(() => {
     if (useSample) {
@@ -200,9 +251,12 @@ export default function Page() {
     setCurrentRunId(runId)
     await loadRecommendations(runId)
     await loadExceptions(runId)
-    await loadRuns()
-    setScreen('recommendations')
-  }, [loadRecommendations, loadExceptions, loadRuns])
+    await loadNodeStates(runId)
+    const r = await loadRuns()
+    await loadCommandCenter(r)
+    // Land on the Briefing so the planner sees the morning view after a fresh run.
+    setScreen('briefing')
+  }, [loadRecommendations, loadExceptions, loadNodeStates, loadRuns, loadCommandCenter])
 
   const handleUpdateStatus = useCallback(async (id: string, status: string) => {
     try {
@@ -364,6 +418,11 @@ export default function Page() {
     setScreen('recommendations')
   }, [loadRecommendations, loadExceptions])
 
+  const filterOptions = useMemo(
+    () => deriveFilterOptions([...recommendations, ...nodeStates]),
+    [recommendations, nodeStates],
+  )
+
   const runSummary = {
     lastRunDate: runs[0]?.run_timestamp ? new Date(runs[0].run_timestamp).toLocaleDateString() : 'Never',
     recsGenerated: runs[0]?.total_recommendations ?? 0,
@@ -386,17 +445,24 @@ export default function Page() {
                     {sidebarOpen ? <ChevronLeft className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
                   </button>
                 </div>
-                <nav className="flex-1 py-2 space-y-0.5">
-                  {NAV_ITEMS.map(item => {
-                    const Icon = item.icon
-                    const active = screen === item.id
-                    return (
-                      <button key={item.id} onClick={() => { setScreen(item.id); if (item.id !== 'recommendations') setViewingRunId(null) }} className={`w-full flex items-center gap-2 px-3 py-2 text-xs transition-colors ${active ? 'bg-primary/10 text-primary font-medium' : 'text-muted-foreground hover:text-foreground hover:bg-muted/50'}`}>
-                        <Icon className="w-4 h-4 flex-shrink-0" />
-                        {sidebarOpen && <span>{item.label}</span>}
-                      </button>
-                    )
-                  })}
+                <nav className="flex-1 py-2 space-y-1 overflow-y-auto">
+                  {NAV_GROUPS.map(grp => (
+                    <div key={grp.group} className="space-y-0.5">
+                      {sidebarOpen
+                        ? <p className="px-3 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground/70">{grp.group}</p>
+                        : <div className="mx-3 my-1 border-t border-border/60" />}
+                      {grp.items.map(item => {
+                        const Icon = item.icon
+                        const active = screen === item.id
+                        return (
+                          <button key={item.id} title={item.label} onClick={() => { setScreen(item.id); if (item.id !== 'recommendations') setViewingRunId(null) }} className={`w-full flex items-center gap-2 px-3 py-2 text-xs transition-colors ${active ? 'bg-primary/10 text-primary font-medium' : 'text-muted-foreground hover:text-foreground hover:bg-muted/50'}`}>
+                            <Icon className="w-4 h-4 flex-shrink-0" />
+                            {sidebarOpen && <span>{item.label}</span>}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  ))}
                 </nav>
                 {sidebarOpen && (
                   <div className="p-3 border-t border-border">
@@ -413,7 +479,24 @@ export default function Page() {
 
               <div className="flex-1 flex flex-col overflow-hidden">
                 <div className="h-12 border-b border-border bg-card flex items-center justify-between px-4">
-                  <h1 className="text-sm font-semibold">Inventory Rebalancer</h1>
+                  <div className="flex items-center gap-4">
+                    <h1 className="text-sm font-semibold">Inventory Command Center</h1>
+                    {/* Persistent fulfillment metric strip (PRD §5) — always visible, target-referenced. */}
+                    {currentRun && (
+                      <div className="hidden md:flex items-center gap-4 pl-4 border-l border-border">
+                        {[
+                          { label: 'Cluster Fulfillment', v: currentRun.cluster_fulfillment_pct ?? 0 },
+                          { label: 'Zonal Fulfillment', v: currentRun.zonal_fulfillment_pct ?? 0 },
+                        ].map(m => (
+                          <div key={m.label} className="flex items-center gap-1.5">
+                            <span className="text-[10px] text-muted-foreground">{m.label}</span>
+                            <span className={`text-xs font-semibold ${healthClass(m.v)}`}>{fmtPct(m.v)}</span>
+                            <span className="text-[10px] text-muted-foreground/70">/ {FULFILLMENT_TARGET_PCT}%</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                   <div className="flex items-center gap-3">
                     {generating && (
                       <div className="flex items-center gap-2 text-xs text-primary">
@@ -441,7 +524,19 @@ export default function Page() {
                   </div>
                 </div>
 
+                {COMMAND_CENTER_SCREENS.has(screen) && (
+                  <GlobalFilterBar filters={filters} setFilters={setFilters} options={filterOptions} />
+                )}
                 <ScrollArea className="flex-1">
+                  {screen === 'briefing' && (
+                    <BriefingSection run={currentRun} prevRun={prevRun} recommendations={recommendations} exceptions={exceptions} nodeStates={nodeStates} filters={filters} onNavigate={setScreen} />
+                  )}
+                  {screen === 'stockout' && (
+                    <StockoutWatchSection recommendations={recommendations} exceptions={exceptions} filters={filters} onNavigate={setScreen} />
+                  )}
+                  {screen === 'excess' && (
+                    <ExcessRadarSection nodeStates={nodeStates} filters={filters} onNavigate={setScreen} />
+                  )}
                   {screen === 'dashboard' && (
                     <DashboardSection
                       runSummary={runSummary}
@@ -459,7 +554,7 @@ export default function Page() {
                       setRecommendations={setRecommendations}
                       setExceptions={setExceptions}
                       setCurrentRunId={setCurrentRunId}
-                      loadRuns={loadRuns}
+                      loadRuns={async () => { await loadRuns() }}
                       model={model}
                     />
                   )}
@@ -470,7 +565,7 @@ export default function Page() {
                     <ScenariosSection currentRunId={currentRunId} recommendations={recommendations} onScenarioCreated={handleScenarioCreated} />
                   )}
                   {screen === 'optimized' && (
-                    <OptimizedPlanSection currentRunId={currentRunId} recommendations={recommendations} onPlanBuilt={loadRuns} />
+                    <OptimizedPlanSection currentRunId={currentRunId} recommendations={recommendations} onPlanBuilt={async () => { await loadRuns() }} />
                   )}
                   {screen === 'control' && (
                     <ControlTowerSection currentRunId={currentRunId} recommendations={recommendations} insights={exceptions} />

@@ -54,6 +54,23 @@ const RecommendationSchema = new mongoose.Schema({
   source_lng: { type: Number },
   dest_lat: { type: Number },
   dest_lng: { type: Number },
+  // SKU dimensions denormalized from sku_master (PRD §4.4); 'Unmapped' when absent.
+  bu: { type: String, default: '' },
+  vertical: { type: String, default: '' },
+  category: { type: String, default: '' },
+  seller_type: { type: String, default: '' },
+  seller_id: { type: String, default: '' },
+  source_zone: { type: String, default: '' },
+  dest_zone: { type: String, default: '' },
+  source_tier: { type: String, default: '' },
+  dest_tier: { type: String, default: '' },
+  // Decision-quality foundation (PRD §7.5).
+  decision_brief: { type: mongoose.Schema.Types.Mixed, default: null },
+  confidence: { type: Number, default: 0 },
+  // Dormant autonomy seeds (PRD §7.8) — stored, not yet acted on.
+  reversibility: { type: String, default: '' },
+  value: { type: Number, default: 0 },
+  auto_execute_eligible: { type: Boolean, default: false },
 })
 
 export default async function getRecommendationModel() {

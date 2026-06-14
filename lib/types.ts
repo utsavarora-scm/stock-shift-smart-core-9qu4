@@ -1,4 +1,4 @@
-export interface ClusterRow   { node_id: string; node_name: string; node_type: string; cluster_id: string; latitude?: string; longitude?: string }
+export interface ClusterRow   { node_id: string; node_name: string; node_type: string; cluster_id: string; latitude?: string; longitude?: string; zone?: string; tier?: string; parent_node_id?: string }
 export interface InventoryRow { node_id: string; sku: string; current_stock: string }
 export interface NormRow      { node_id: string; sku: string; min_doh: string }
 export interface ForecastRow  { node_id: string; sku: string; date: string; forecast_qty: string }
@@ -68,6 +68,17 @@ export interface WarehouseCapacityRow {
   inbound_capacity_units?: string
 }
 
+export interface SkuMasterRow {
+  sku: string
+  bu?: string
+  vertical?: string
+  category?: string
+  seller_type?: string
+  seller_id?: string
+  brand?: string
+  description?: string
+}
+
 export interface CategoryMixConstraintRow {
   node_id: string
   period_type: 'daily' | 'weekly' | string
@@ -96,6 +107,7 @@ export interface AdvancedRawInputs {
   warehouse_capacity?: WarehouseCapacityRow[]
   category_mix_constraints?: CategoryMixConstraintRow[]
   lane_overrides?: LaneOverrideRow[]
+  sku_master?: SkuMasterRow[]
 }
 
 export type ValidationLevel = 'error' | 'warning' | 'insight'
@@ -167,6 +179,28 @@ export interface NormalizedWarehouseCapacity {
   inbound_capacity_units?: number
 }
 
+export type NetworkTier = 'deep' | 'forward'
+
+export interface NormalizedSkuMaster {
+  sku: string
+  bu?: string
+  vertical?: string
+  category?: string
+  seller_type?: string
+  seller_id?: string
+  brand?: string
+  description?: string
+}
+
+/** SKU dimensions denormalized onto recommendations and node-state rows. */
+export interface SkuDimensions {
+  bu?: string
+  vertical?: string
+  category?: string
+  seller_type?: string
+  seller_id?: string
+}
+
 export interface NormalizedCategoryMixConstraint {
   node_id: string
   period_type: 'daily' | 'weekly'
@@ -195,7 +229,19 @@ export interface PlanningInputV2 {
   warehouse_capacity: NormalizedWarehouseCapacity[]
   category_mix_constraints: NormalizedCategoryMixConstraint[]
   lane_overrides: NormalizedLaneOverride[]
+  sku_master: NormalizedSkuMaster[]
+  /** SKU-nodes whose demand signal is censored/untrustworthy (lost-sales or missing-SOH). */
+  data_quality_flags: DataQualityFlag[]
   validation_issues: ValidationIssue[]
+}
+
+export type DataQualityFlagType = 'lost_sales_suspected' | 'missing_soh_window' | 'zero_demand_with_stock'
+
+export interface DataQualityFlag {
+  flag_type: DataQualityFlagType
+  node_id: string
+  sku: string
+  detail: string
 }
 
 export type RejectionReason =
@@ -304,6 +350,98 @@ export interface Recommendation {
   source_lng?: number
   dest_lat?: number
   dest_lng?: number
+  // SKU dimensions denormalized from sku_master at generation time (PRD §4.4). 'Unmapped' when absent.
+  bu?: string
+  vertical?: string
+  category?: string
+  seller_type?: string
+  seller_id?: string
+  // Network hierarchy denormalized from cluster_definition.
+  source_zone?: string
+  dest_zone?: string
+  source_tier?: NetworkTier
+  dest_tier?: NetworkTier
+  // Decision-quality foundation (PRD §7.5). Attached at generation time.
+  decision_brief?: DecisionBrief
+  confidence?: number
+  // Dormant autonomy seeds (PRD §7.8) — populated, not yet acted on.
+  reversibility?: 'reversible' | 'partially_reversible' | 'irreversible'
+  value?: number
+  auto_execute_eligible?: boolean
+}
+
+/** Why-this/why-not trace attached to every recommendation (PRD §7.5). */
+export interface DecisionBrief {
+  // Minimal slice of inputs actually used — NOT a full dump (keeps the rec doc small).
+  inputs_snapshot: {
+    dest_node: string
+    sku: string
+    current_stock: number
+    avg_daily_demand: number
+    norm_doh: number
+    projected_doh: number
+    shortfall_qty: number
+    chosen_source?: string
+    chosen_source_surplus?: number
+    chosen_source_lead_time?: number
+  }
+  chosen_action: string
+  alternatives: Array<{ action_type: string; feasible_qty: number; action_cost?: number; net_benefit?: number; arrival_date?: string }>
+  drivers: string[]
+  /** Heuristic proxy for the binding constraint: the rejection reason that bound the choice. */
+  binding_constraint: string
+  /** For no_feasible_source: per-source rejection detail (the most actionable brief). */
+  rejected_sources?: Array<{ node_id: string; node_name: string; rejection_reason: string }>
+  confidence: number
+  confidence_factors: {
+    shortfall_severity: number
+    source_surplus_margin: number
+    lead_time_slack: number
+    data_completeness: number
+    capped_by_flag?: string
+  }
+}
+
+export type NodePosition = 'shortfall' | 'healthy' | 'excess'
+
+/** Per-(run,node,sku) snapshot persisted so Briefing/Excess work from the last run (PRD §4.3). */
+export interface NodeStateRow {
+  run_id?: string
+  node_id: string
+  sku: string
+  node_name: string
+  cluster_id: string
+  zone?: string
+  tier?: NetworkTier
+  parent_node_id?: string
+  bu?: string
+  vertical?: string
+  category?: string
+  seller_type?: string
+  seller_id?: string
+  current_stock: number
+  norm_doh: number
+  avg_daily_demand: number
+  projected_doh: number
+  surplus_qty: number
+  shortfall_qty: number
+  availability_pct: number
+  asp?: number
+  excess_value: number
+  risk_value: number
+  position: NodePosition
+}
+
+/** Output of the fulfillment simulation (PRD §4.5). */
+export interface FulfillmentResult {
+  cluster_fulfillment_pct: number
+  zonal_fulfillment_pct: number
+  availability_pct: number
+  per_cluster: Array<{ cluster_id: string; zone?: string; demand: number; cluster_filled: number; zone_filled: number; cluster_fulfillment_pct: number; zonal_fulfillment_pct: number }>
+  per_zone: Array<{ zone: string; demand: number; zone_filled: number; zonal_fulfillment_pct: number }>
+  // Zone × tier availability rollup for the Briefing heatmap.
+  zone_tier_availability: Array<{ zone: string; tier: NetworkTier; availability_pct: number; node_count: number }>
+  hierarchy_derived: boolean
 }
 
 export type InsightType =

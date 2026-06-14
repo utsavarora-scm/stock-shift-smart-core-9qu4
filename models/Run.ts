@@ -23,6 +23,16 @@ const RunSchema = new mongoose.Schema({
   margin_saved: { type: Number, default: 0 },
   transfer_cost: { type: Number, default: 0 },
   net_benefit: { type: Number, default: 0 },
+  // Command-center aggregates (PRD §4.6) — let the Briefing load from the last run offline.
+  cluster_fulfillment_pct: { type: Number, default: 0 },
+  zonal_fulfillment_pct: { type: Number, default: 0 },
+  availability_pct: { type: Number, default: 0 },
+  total_excess_value: { type: Number, default: 0 },
+  total_risk_value: { type: Number, default: 0 },
+  total_nodestates: { type: Number, default: 0 },
+  hierarchy_derived: { type: Boolean, default: false },
+  zone_rollups: { type: mongoose.Schema.Types.Mixed, default: {} },
+  prev_run_id: { type: String, default: '' },
 })
 
 export default async function getRunModel() {

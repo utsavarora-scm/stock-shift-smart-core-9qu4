@@ -24,7 +24,15 @@ export async function connectDB() {
     })
   }
 
-  cached.conn = await cached.promise
+  try {
+    cached.conn = await cached.promise
+  } catch (err) {
+    // Reset the cached promise on failure so the next call retries a fresh connection.
+    // Without this, a single failed connect (e.g. DB down at boot) poisons the cache and
+    // every later request keeps awaiting the same rejected promise until the process restarts.
+    cached.promise = null
+    throw err
+  }
   return cached.conn
 }
 

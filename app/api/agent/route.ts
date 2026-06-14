@@ -28,8 +28,9 @@ const REASONING_SYSTEM_PROMPT =
   '   Paragraph 2 — DESTINATION: State the destination warehouse name, its current stock, forecast demand, projected DOH before transfer, and the implied shortfall. Use actual numbers.\n' +
   '   Paragraph 3 — NETWORK: State the total source excess and total destination shortfall across ALL nodes for this SKU in the network. Clearly state whether total shortfall is greater than total excess or vice versa, and by approximately how much.\n' +
   '   Paragraph 4 — TRADE-OFF: If multiple transfers exist for this SKU, explain which transfer was prioritized over the others and WHY. Reference specific warehouse names, lead time, or surplus size. If only one transfer exists, explain why this source was the only viable option.\n' +
-  '5. Use ONLY the numbers provided in the input. Never invent data.\n' +
-  '6. Each paragraph should be 1-3 sentences. Be factual, quantitative, and concise. Do NOT repeat numbers the user can already see on screen — instead EXPLAIN what those numbers mean in business terms.'
+  '5. GROUNDING (non-negotiable): every quantity you state MUST appear verbatim in the input data / DecisionBrief provided in the user message. Never compute a new number, never estimate, never invent data. If a value is not in the input, do not mention it.\n' +
+  '6. If the input is insufficient to explain the decision, say so plainly in paragraph 1 and stop — do not fabricate to fill the structure.\n' +
+  '7. Each paragraph should be 1-3 sentences. Be factual, quantitative, and concise. Do NOT repeat numbers the user can already see on screen — instead EXPLAIN what those numbers mean in business terms.'
 
 const EXCEPTION_SCHEMA = '{"exceptions":[{"exception_type":"high_risk_sku","insight_type":"high_risk_sku","severity":"critical","sku":"SKU-A1001","node":"N05","description":"Brief explanation.","suggested_action":"Recommended fix."}]}'
 
@@ -78,6 +79,25 @@ const WHY_NOT_SYSTEM_PROMPT =
   '   - smaller_surplus: viable, same lead time as the chosen source, but had less surplus.\n' +
   '6. Translate the rejection_reason into business language. Do NOT echo the raw code in the explanation text.\n' +
   '7. If no rejected candidates are provided, return {"explanations": []}.'
+
+/** Extract the set of numeric tokens from text — used for the replication spot-check (PRD §7.6). */
+function extractNumbers(text: string): string[] {
+  return (text.match(/\d[\d,]*\.?\d*/g) || []).map(n => n.replace(/,/g, ''))
+}
+
+/**
+ * Grounding replication check (PRD §7.6): GenAI is non-deterministic, so a sampled
+ * annotation is run twice; if the claimed numbers differ between runs, the narrative is
+ * unstable and callers should suppress the prose and fall back to the deterministic brief.
+ */
+function replicationStable(textA: string, textB: string): boolean {
+  const a = new Set(extractNumbers(textA))
+  const b = extractNumbers(textB)
+  if (a.size === 0 && b.length === 0) return true
+  const overlap = b.filter(n => a.has(n)).length
+  const union = new Set(Array.from(a).concat(b)).size
+  return union === 0 ? true : overlap / union >= 0.8
+}
 
 function normalizeResponse(parsed: any) {
   if (parsed && typeof parsed === 'object' && parsed.success === false && parsed.data === null) {
@@ -147,7 +167,7 @@ export async function POST(request: NextRequest) {
     }
 
     const body = await request.json()
-    const { message, agent_id, model } = body
+    const { message, agent_id, model, replicate } = body
 
     if (!message) {
       return NextResponse.json(
@@ -196,10 +216,33 @@ export async function POST(request: NextRequest) {
 
     console.log('[Agent API] Parsed result keys:', Object.keys(normalized.result || {}))
 
+    // Optional grounding replication spot-check (PRD §7.6). Opt-in (sampled by caller to
+    // bound cost): re-run once and compare claimed numbers; flag if the narrative is unstable.
+    let replication_unstable: boolean | undefined
+    if (replicate) {
+      try {
+        const second = await openai.chat.completions.create({
+          model: model || 'anthropic/claude-3.5-haiku',
+          max_tokens: 2048,
+          temperature: 0.3,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: message },
+          ],
+        })
+        const secondText = second.choices[0]?.message?.content || ''
+        replication_unstable = !replicationStable(rawText, secondText)
+        if (replication_unstable) console.warn('[Agent API] Replication unstable — claimed numbers varied across runs; caller should fall back to deterministic brief.')
+      } catch (e) {
+        console.warn('[Agent API] Replication check failed to run:', (e as any)?.message)
+      }
+    }
+
     return NextResponse.json({
       success: true,
       status: 'completed',
       response: normalized,
+      replication_unstable,
       timestamp: new Date().toISOString(),
       raw_response: rawText,
     })

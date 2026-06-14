@@ -1,0 +1,8 @@
+sku,category,asp,margin_pct,pack_size,moq,vendor_id,vendor_lead_days,vendor_cost_per_unit
+SKU-A100,smartphones,200,18,10,100,VEND-01,7,150
+SKU-B200,cookware,120,8,5,200,VEND-02,5,100
+SKU-C300,headphones,90,12,1,50,VEND-01,6,70
+SKU-D400,sneakers,60,5,1,100,VEND-03,10,50
+SKU-E500,bedsheets,150,20,1,50,VEND-03,8,110
+SKU-F600,atta,40,10,20,500,VEND-04,4,32
+SKU-H800,cream,80,15,1,100,VEND-04,6,60

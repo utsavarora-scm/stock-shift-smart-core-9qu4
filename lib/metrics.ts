@@ -10,8 +10,22 @@ import type { NodePosition } from './types'
 
 // ── Tunable thresholds (one place) ─────────────────────────────────────────
 export const HIGH_RISK_DOH = 1.0          // projected DOH below this = stockout imminent
-export const EXCESS_DOH_MULTIPLIER = 1.5  // holding > norm × this (default) = excess
+export const EXCESS_NORM_MULTIPLIER = 2   // effective stock > norm × this = excess (PRD remediation)
 export const COVER_WINDOWS_DAYS = [3, 7, 14] as const
+/** National stock cover (vs aggregate norm) at/above which buying more is wasteful → prefer transfer. */
+export const NATIONAL_SUFFICIENCY_MULTIPLIER = 1.5
+/** Review-frequency selector options (days) for the periodic-review order-up-to level. */
+export const REVIEW_FREQUENCY_OPTIONS: Array<{ label: string; days: number }> = [
+  { label: 'Daily', days: 1 },
+  { label: 'Weekly', days: 7 },
+  { label: 'Fortnightly', days: 14 },
+  { label: 'Monthly', days: 30 },
+]
+export const DEFAULT_REVIEW_FREQ_DAYS = 7
+/** Healthy rows within this many days above norm are persisted as PO-review-eligible (volume guard). */
+export const MAX_REVIEW_FREQ_DAYS = 30
+/** When safety_stock.csv has no row, SS falls back to this fraction of the norm (so a Replenish band still exists). */
+export const SS_FALLBACK_FRACTION = 0.5
 
 /** Service-tier → z-value for safety-stock (PRD §7.2, used when uncertainty-lite lands). */
 export const SERVICE_TIER_Z: Record<string, number> = { A: 1.65, B: 1.28, C: 1.04 }
@@ -67,22 +81,49 @@ export function riskValue(shortfall: number, asp?: number): number {
   return shortfall * asp
 }
 
+/** Safety-stock units from the days input (or norm-days fallback). */
+export function safetyStockUnits(ssDays: number, avgDailyDemand: number): number {
+  return Math.max(0, ssDays * avgDailyDemand)
+}
+
 /**
- * Current inventory position bucket used by NodeState / Excess Radar (PRD §4.3).
- * Based on CURRENT stock vs the norm target — consistent with surplus_qty/availability_pct.
- * Projected stockout RISK (after lead time) is a separate concern carried by recommendations
- * and Stockout Watch, so a node can be `healthy` here yet still generate a transfer rec.
+ * Order-up-to level S = (norm_days + review_freq_days) × demand (PRD remediation §1),
+ * capped at the excess ceiling so a top-up never targets a level that is itself "excess"
+ * (matters when review_freq_days > norm_days, e.g. short-norm SKUs on a monthly review).
  */
-export function classifyPosition(
-  stock: number,
+export function orderUpToLevel(normDoh: number, reviewFreqDays: number, avgDailyDemand: number): number {
+  const raw = (normDoh + reviewFreqDays) * avgDailyDemand
+  const ceiling = EXCESS_NORM_MULTIPLIER * normUnits(normDoh, avgDailyDemand)
+  return Math.max(0, Math.min(raw, ceiling))
+}
+
+/** Top-up quantity toward S, not double-counting an open PO. */
+export function topUpQty(orderUpTo: number, effectiveStock: number, openPoQty: number): number {
+  return Math.max(0, Math.round(orderUpTo - effectiveStock - openPoQty))
+}
+
+/** Is the network holding enough of this SKU that buying more would just tie up working capital? */
+export function nationalSufficient(nationalEffectiveStock: number, nationalNormUnits: number): boolean {
+  if (nationalNormUnits <= 0) return nationalEffectiveStock > 0
+  return nationalEffectiveStock >= NATIONAL_SUFFICIENCY_MULTIPLIER * nationalNormUnits
+}
+
+/**
+ * Inventory band on EFFECTIVE stock (on-hand + scheduled inbound + initiated transfer-in),
+ * the single governed classifier (PRD remediation §1). Strict priority so it's robust even
+ * if SS ≥ norm by misconfiguration. ROP = norm.
+ */
+export function classifyBand(
+  effectiveStock: number,
+  ssUnits: number,
+  normTargetUnits: number,
   avgDailyDemand: number,
-  normDoh: number,
-  excessMultiplier: number = EXCESS_DOH_MULTIPLIER,
+  excessMultiplier: number = EXCESS_NORM_MULTIPLIER,
 ): NodePosition {
-  const target = normUnits(normDoh, avgDailyDemand)
-  if (avgDailyDemand <= 0 || normDoh <= 0) return 'healthy' // cannot assess without demand + norm
-  if (stock < target) return 'shortfall'
-  if (stock > target * excessMultiplier) return 'excess'
+  if (avgDailyDemand <= 0 || normTargetUnits <= 0) return 'healthy' // cannot assess
+  if (effectiveStock < ssUnits) return 'below_ss'
+  if (effectiveStock < normTargetUnits) return 'below_norm'
+  if (effectiveStock > normTargetUnits * excessMultiplier) return 'excess'
   return 'healthy'
 }
 

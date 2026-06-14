@@ -22,7 +22,7 @@ import ScenariosSection from './sections/ScenariosSection'
 import OptimizedPlanSection from './sections/OptimizedPlanSection'
 import ControlTowerSection from './sections/ControlTowerSection'
 import BriefingSection from './sections/BriefingSection'
-import StockoutWatchSection from './sections/StockoutWatchSection'
+import ActionCenterSection from './sections/ActionCenterSection'
 import ExcessRadarSection from './sections/ExcessRadarSection'
 import { GlobalFilterBar, type GlobalFilters, EMPTY_FILTERS, deriveFilterOptions, fmtPct, healthClass, FULFILLMENT_TARGET_PCT } from './sections/commandCenter'
 
@@ -80,7 +80,7 @@ class ErrorBoundary extends React.Component<
 const NAV_GROUPS = [
   { group: 'Command Center', items: [
     { id: 'briefing', label: 'Briefing', icon: Sunrise },
-    { id: 'stockout', label: 'Stockout Watch', icon: AlertTriangle },
+    { id: 'actions', label: 'Action Center', icon: AlertTriangle },
     { id: 'excess', label: 'Excess Radar', icon: PackageX },
     { id: 'control', label: 'Control Tower', icon: Activity },
   ] },
@@ -98,7 +98,7 @@ const NAV_GROUPS = [
   ] },
 ]
 // Screens that get the persistent metric strip + global filter bar.
-const COMMAND_CENTER_SCREENS = new Set(['briefing', 'stockout', 'excess'])
+const COMMAND_CENTER_SCREENS = new Set(['briefing', 'actions', 'excess'])
 
 const AGENTS = [
   { id: AGENT_1_ID, name: 'Recommendation Reasoning', purpose: 'Generates business reasoning for transfers' },
@@ -531,11 +531,11 @@ export default function Page() {
                   {screen === 'briefing' && (
                     <BriefingSection run={currentRun} prevRun={prevRun} recommendations={recommendations} exceptions={exceptions} nodeStates={nodeStates} filters={filters} onNavigate={setScreen} />
                   )}
-                  {screen === 'stockout' && (
-                    <StockoutWatchSection recommendations={recommendations} exceptions={exceptions} filters={filters} onNavigate={setScreen} />
+                  {screen === 'actions' && (
+                    <ActionCenterSection run={currentRun} nodeStates={nodeStates} recommendations={recommendations} filters={filters} onNavigate={setScreen} />
                   )}
                   {screen === 'excess' && (
-                    <ExcessRadarSection nodeStates={nodeStates} filters={filters} onNavigate={setScreen} />
+                    <ExcessRadarSection run={currentRun} nodeStates={nodeStates} filters={filters} onNavigate={setScreen} />
                   )}
                   {screen === 'dashboard' && (
                     <DashboardSection

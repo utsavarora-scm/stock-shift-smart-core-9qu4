@@ -8,6 +8,8 @@
 
 import React from 'react'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { AlertTriangle } from 'lucide-react'
+import { briefToProse } from '@/lib/decisionBrief'
 
 export interface GlobalFilters {
   bu: string
@@ -141,3 +143,49 @@ export function confidenceClass(c?: number): string {
 
 /** Service-target reference line for the fulfillment metric strip (PRD §5). */
 export const FULFILLMENT_TARGET_PCT = 95
+
+/**
+ * A run predates the current engine if its NodeState rows lack the action fields / use the old
+ * position enum (PRD §4 back-compat). The command-center screens can't classify those rows.
+ */
+export function isLegacyRun(run: any | null, nodeStates: any[]): boolean {
+  if (!run) return false
+  if ((run.total_nodestates ?? 0) > 0 && nodeStates.length === 0) return true
+  return nodeStates.some(n => n.recommended_action === undefined || n.position === 'shortfall')
+}
+
+export function LegacyRunBanner({ onNavigate }: { onNavigate?: (screen: string) => void }) {
+  return (
+    <div className="flex items-center gap-2 text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-sm px-3 py-2">
+      <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
+      <span>This run predates the current planning engine, so it can't be classified into bands/actions.{' '}
+        {onNavigate ? <button onClick={() => onNavigate('dashboard')} className="underline font-medium">Re-run in Data &amp; Run</button> : 'Re-run in Data & Run'} to populate the command center.</span>
+    </div>
+  )
+}
+
+/** Grounded DecisionBrief detail (PRD §7.5/§7.6) — shared by Action Center row expanders. */
+export function BriefView({ brief }: { brief: any }) {
+  const f = brief.confidence_factors || {}
+  return (
+    <div className="space-y-2 text-xs">
+      <p className="font-medium">{briefToProse(brief)}</p>
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <div>
+          <div className="text-[11px] text-muted-foreground mb-1">Drivers</div>
+          <ul className="list-disc list-inside space-y-0.5">{(brief.drivers || []).map((d: string, i: number) => <li key={i}>{d}</li>)}</ul>
+          <div className="mt-2 text-[11px]"><span className="text-muted-foreground">Binding constraint:</span> {brief.binding_constraint}</div>
+        </div>
+        <div>
+          <div className="text-[11px] text-muted-foreground mb-1">Alternatives considered</div>
+          {(brief.alternatives || []).length === 0 ? <span className="text-muted-foreground">none</span> : (
+            <ul className="space-y-0.5">{brief.alternatives.map((a: any, i: number) => (
+              <li key={i} className="flex justify-between"><span>{a.action_type.replace(/_/g, ' ')}</span><span className="text-muted-foreground">{a.feasible_qty ? `${fmtNum(a.feasible_qty)}u` : ''}{a.net_benefit !== undefined ? ` · net ${fmtCurrency(a.net_benefit)}` : ''}</span></li>
+            ))}</ul>
+          )}
+          <div className="mt-2 text-[11px] text-muted-foreground">Confidence — severity {f.shortfall_severity}, source margin {f.source_surplus_margin}, lead-time slack {f.lead_time_slack}, data {f.data_completeness}{f.capped_by_flag ? ` · capped: ${f.capped_by_flag}` : ''}</div>
+        </div>
+      </div>
+    </div>
+  )
+}

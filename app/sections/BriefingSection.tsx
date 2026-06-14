@@ -13,7 +13,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ArrowRight, TrendingUp, TrendingDown, Minus, PackageX, ShoppingCart, Ban, RefreshCw, Boxes, AlertTriangle, Truck, Layers } from 'lucide-react'
 import {
-  type GlobalFilters, matchesFilters, fmtCurrency, fmtNum, fmtPct, healthClass, healthBg, FULFILLMENT_TARGET_PCT,
+  type GlobalFilters, matchesFilters, fmtCurrency, fmtNum, fmtPct, healthClass, healthBg, FULFILLMENT_TARGET_PCT, isLegacyRun, LegacyRunBanner,
 } from './commandCenter'
 
 interface BriefingProps {
@@ -58,10 +58,11 @@ export default function BriefingSection({ run, prevRun, recommendations, excepti
   const filtered = useMemo(() => Object.values(filters).some(v => v !== 'all'), [filters])
 
   // Tiles recomputed from NodeState so filters apply; fulfillment stays network-level (PRD §6.1).
-  const shortfallNodes = useMemo(() => fNodes.filter(n => n.position === 'shortfall'), [fNodes])
+  const criticalNodes = useMemo(() => fNodes.filter(n => n.position === 'below_ss'), [fNodes])
+  const reorderNodes = useMemo(() => fNodes.filter(n => n.position === 'below_norm'), [fNodes])
   const excessNodes = useMemo(() => fNodes.filter(n => n.position === 'excess'), [fNodes])
   const excessValue = useMemo(() => excessNodes.reduce((s, n) => s + (n.excess_value || 0), 0), [excessNodes])
-  const riskValue = useMemo(() => shortfallNodes.reduce((s, n) => s + (n.risk_value || 0), 0), [shortfallNodes])
+  const riskValue = useMemo(() => [...criticalNodes, ...reorderNodes].reduce((s, n) => s + (n.risk_value || 0), 0), [criticalNodes, reorderNodes])
   const avgAvailability = useMemo(() => {
     if (filtered) {
       // Norm-weighted availability across filtered nodes (falls back to run aggregate when unfiltered).
@@ -115,12 +116,13 @@ export default function BriefingSection({ run, prevRun, recommendations, excepti
 
   return (
     <div className="p-6 space-y-5">
+      {isLegacyRun(run, nodeStates) && <LegacyRunBanner onNavigate={onNavigate} />}
       {/* Health tiles */}
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
         <Tile label="Availability vs Norm" value={fmtPct(avgAvailability)} valueClass={healthClass(avgAvailability)}
           sub={filtered ? <span className="text-[11px] text-muted-foreground">filtered</span> : undefined} />
-        <Tile label="Stockout Risk (SKU-nodes)" value={fmtNum(shortfallNodes.length)} valueClass={shortfallNodes.length > 0 ? 'text-red-600' : ''}
-          sub={<span className="text-[11px] text-muted-foreground">{fmtCurrency(riskValue)} at risk</span>} />
+        <Tile label="Critical (below SS)" value={fmtNum(criticalNodes.length)} valueClass={criticalNodes.length > 0 ? 'text-red-600' : ''}
+          sub={<span className="text-[11px] text-muted-foreground">{fmtNum(reorderNodes.length)} replenish · {fmtCurrency(riskValue)} at risk</span>} />
         <Tile label="Excess Value" value={fmtCurrency(excessValue)}
           sub={<span className="text-[11px] text-muted-foreground">{excessNodes.length} nodes</span>} />
         <Tile label="Cluster Fulfillment" value={fmtPct(cf)} valueClass={healthClass(cf)}
@@ -142,9 +144,9 @@ export default function BriefingSection({ run, prevRun, recommendations, excepti
         <Card className="border shadow-none rounded-sm">
           <CardHeader className="pb-1"><CardTitle className="text-sm font-semibold">Today's Action Queue</CardTitle></CardHeader>
           <CardContent className="p-2">
-            <ActionRow icon={PackageX} label="Transfers recommended" count={queue.transfers} screen="stockout" tone="text-primary" />
-            <ActionRow icon={ShoppingCart} label="POs to plan" count={queue.pos} screen="stockout" tone="text-blue-600" />
-            <ActionRow icon={Ban} label="No feasible source" count={queue.noSource} screen="stockout" tone="text-red-600" />
+            <ActionRow icon={PackageX} label="Transfers recommended" count={queue.transfers} screen="actions" tone="text-primary" />
+            <ActionRow icon={ShoppingCart} label="POs to plan" count={queue.pos} screen="actions" tone="text-blue-600" />
+            <ActionRow icon={Ban} label="No feasible source" count={queue.noSource} screen="actions" tone="text-red-600" />
             <ActionRow icon={RefreshCw} label="Circular-risk flags" count={queue.circular} screen="recommendations" tone="text-amber-600" />
           </CardContent>
         </Card>
@@ -211,7 +213,7 @@ export default function BriefingSection({ run, prevRun, recommendations, excepti
       <Card className="border shadow-none rounded-sm">
         <CardHeader className="pb-2 flex flex-row items-center justify-between">
           <CardTitle className="text-sm font-semibold">Top Exceptions Needing a Decision</CardTitle>
-          <button onClick={() => onNavigate('stockout')} className="text-[11px] text-primary hover:underline">Open Stockout Watch</button>
+          <button onClick={() => onNavigate('actions')} className="text-[11px] text-primary hover:underline">Open Action Center</button>
         </CardHeader>
         <CardContent className="p-0">
           {topExceptions.length === 0 ? (

@@ -77,7 +77,7 @@ export function buildDecisionBrief(ctx: BriefContext): {
     .filter(c => c.action_type !== 'transfer')
     .map(c => ({ action_type: c.action_type, feasible_qty: c.feasible_qty, action_cost: c.action_cost, net_benefit: c.net_benefit, arrival_date: c.arrival_date }))
 
-  const normTargetUnits = ctx.destNormDoh * ctx.destAvgDailyDemand
+  const normTargetUnits = Math.max(0, ctx.destNormDoh * ctx.destAvgDailyDemand)
   const shortfall = Math.max(0, Math.round(normTargetUnits - (rec.dest_current_stock ?? 0)))
 
   const decision_brief: DecisionBrief = {

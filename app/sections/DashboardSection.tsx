@@ -65,6 +65,8 @@ const ADVANCED_CSV_CONFIGS: Omit<CsvFile, 'file' | 'valid' | 'error'>[] = [
   { name: 'category_mix_constraints', label: 'Category Mix Constraints', requiredColumns: ['node_id', 'period_type', 'period_start', 'category', 'direction'] },
   { name: 'lane_overrides', label: 'Lane Overrides', requiredColumns: ['source_node_id', 'dest_node_id'] },
   { name: 'sku_master', label: 'SKU Master', requiredColumns: ['sku'] },
+  { name: 'safety_stock', label: 'Safety Stock', requiredColumns: ['node_id', 'sku', 'safety_stock_days'] },
+  { name: 'open_pos', label: 'Open POs', requiredColumns: ['po_id', 'node_id', 'sku', 'qty'] },
 ]
 
 function downloadText(filename: string, text: string, type = 'text/plain;charset=utf-8') {
@@ -364,7 +366,7 @@ export default function DashboardSection({
         <CardHeader className="pb-2 flex flex-row items-center justify-between">
           <CardTitle className="text-sm font-semibold">Upload CSV Files</CardTitle>
           <div className="flex items-center gap-3">
-            <a href="#" onClick={(e) => { e.preventDefault(); const files = ['cluster_definition','inventory_snapshot','holding_norms','demand_forecast','lead_times','sku_master']; files.forEach(f => { const a = document.createElement('a'); a.href = `/samples/${f}.csv`; a.download = `${f}.csv`; a.click() }) }} className="flex items-center gap-1.5 text-xs text-primary hover:underline cursor-pointer">
+            <a href="#" onClick={(e) => { e.preventDefault(); const files = ['cluster_definition','inventory_snapshot','holding_norms','demand_forecast','lead_times','sku_master','sku_economics','safety_stock','open_pos','scheduled_pos','in_transit_transfers']; files.forEach((f, i) => setTimeout(() => { const a = document.createElement('a'); a.href = `/samples/${f}.csv`; a.download = `${f}.csv`; document.body.appendChild(a); a.click(); document.body.removeChild(a) }, i * 250)) }} className="flex items-center gap-1.5 text-xs text-primary hover:underline cursor-pointer">
               <Download className="w-3.5 h-3.5" />Download Samples
             </a>
             <button onClick={() => downloadText('v2_input_upload_guide.md', V2_INPUT_GUIDE)} className="flex items-center gap-1.5 text-xs text-primary hover:underline">

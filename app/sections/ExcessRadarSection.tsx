@@ -11,24 +11,27 @@
 import React, { useMemo, useState } from 'react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
-import { type GlobalFilters, matchesFilters, fmtCurrency, fmtNum, fmtPct } from './commandCenter'
+import { EXCESS_NORM_MULTIPLIER } from '@/lib/metrics'
+import { type GlobalFilters, matchesFilters, fmtCurrency, fmtNum, fmtPct, isLegacyRun, LegacyRunBanner } from './commandCenter'
 
 interface ExcessProps {
+  run: any | null
   nodeStates: any[]
   filters: GlobalFilters
   onNavigate: (screen: string) => void
 }
 
-type Mult = 1.5 | 2 | 3
+// Threshold options derive from the band classifier's constant so the radar can never drift from it.
+const MULT_OPTIONS = [EXCESS_NORM_MULTIPLIER, EXCESS_NORM_MULTIPLIER + 1, EXCESS_NORM_MULTIPLIER + 2]
 
 interface ShortIdx { node_id: string; cluster_id: string; zone: string; parent_node_id: string; qty: number }
 
-export default function ExcessRadarSection({ nodeStates, filters }: ExcessProps) {
-  const [mult, setMult] = useState<Mult>(1.5)
+export default function ExcessRadarSection({ run, nodeStates, filters, onNavigate }: ExcessProps) {
+  const [mult, setMult] = useState<number>(EXCESS_NORM_MULTIPLIER)
 
   const shortfallBySku = useMemo(() => {
     const m = new Map<string, ShortIdx[]>()
-    nodeStates.filter(n => n.position === 'shortfall').forEach(n => {
+    nodeStates.filter(n => n.position === 'below_ss' || n.position === 'below_norm').forEach(n => {
       if (!m.has(n.sku)) m.set(n.sku, [])
       m.get(n.sku)!.push({ node_id: n.node_id, cluster_id: n.cluster_id, zone: n.zone, parent_node_id: n.parent_node_id, qty: n.shortfall_qty })
     })
@@ -71,6 +74,7 @@ export default function ExcessRadarSection({ nodeStates, filters }: ExcessProps)
 
   return (
     <div className="p-6 space-y-4">
+      {isLegacyRun(run, nodeStates) && <LegacyRunBanner onNavigate={onNavigate} />}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-base font-semibold">Excess Radar</h2>
@@ -80,7 +84,7 @@ export default function ExcessRadarSection({ nodeStates, filters }: ExcessProps)
         </div>
         <div className="flex items-center gap-1.5">
           <span className="text-[11px] text-muted-foreground mr-1">Threshold</span>
-          {([1.5, 2, 3] as Mult[]).map(m => (
+          {MULT_OPTIONS.map(m => (
             <button key={m} onClick={() => setMult(m)}
               className={`text-xs px-2 py-1 rounded-sm border ${mult === m ? 'bg-primary text-primary-foreground border-primary' : 'border-border hover:bg-muted/50'}`}>
               norm ×{m}

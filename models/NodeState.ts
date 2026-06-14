@@ -29,7 +29,25 @@ const NodeStateSchema = new mongoose.Schema({
   asp: { type: Number },
   excess_value: { type: Number, default: 0 },
   risk_value: { type: Number, default: 0 },
-  position: { type: String, enum: ['shortfall', 'healthy', 'excess'], default: 'healthy' },
+  position: { type: String, enum: ['below_ss', 'below_norm', 'healthy', 'excess'], default: 'healthy' },
+  // Remediation fields (PRD remediation §1/§3)
+  safety_stock_units: { type: Number, default: 0 },
+  norm_units: { type: Number, default: 0 },
+  national_cover_days: { type: Number, default: 0 },
+  national_sufficient: { type: Boolean, default: false },
+  viable_transfer: { type: Boolean, default: false },
+  open_po_qty: { type: Number, default: 0 },
+  recommended_action: { type: String, default: 'none' },
+  action_rationale: { type: String, default: '' },
+  action_qty: { type: Number, default: 0 },
+  action_severity: { type: String, default: 'low' },
+  requires_approval: { type: Boolean, default: false },
+  bridge_qty: { type: Number, default: 0 },
+  auto_execute_eligible: { type: Boolean, default: false },
+  transfer_cost_per_unit: { type: Number, default: 0 },
+  margin_per_unit: { type: Number, default: 0 },
+  vendor_lead_days: { type: Number, default: 0 },
+  transfer_lt: { type: Number, default: 0 },
 })
 
 export default async function getNodeStateModel() {

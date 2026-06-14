@@ -101,7 +101,7 @@ Inline components in `app/sections/*`; shadcn/ui only in `components/ui/`; `luci
 ## 3. What's Being Built Now — Summary
 
 1. **Morning Briefing** — situation-awareness landing (loads last run).
-2. **Stockout Watch** — prioritized at-risk action list.
+2. **Action Center** — bands-driven action worklist (escalate / transfer / bridge+PO / purchase / schedule / PO-review) with three workflow popups.
 3. **Excess Radar** — overstock & redeployment.
 
 Backed by: **SKU Master** input, **extended cluster_definition** (zone/tier/parent), **NodeState** snapshot collection, **fulfillment simulation**, dimension denormalization — **plus Phase 0 foundations** (metric registry, DecisionBrief + confidence, grounded annotator, censored-demand flags, dormant autonomy fields).
@@ -133,11 +133,11 @@ Add optional `zone`, `tier` (`deep`/`forward`), `parent_node_id` (backward compa
 
 ### 4.3 NEW collection — `NodeState` (per run)
 
-One row per `(run_id, node_id, sku)`: keys + `node_name, cluster_id, zone, tier, parent_node_id` + denormalized `bu, vertical, category, seller_type, seller_id` + `current_stock, norm_doh, avg_daily_demand, projected_doh, surplus_qty, shortfall_qty, availability_pct, asp, excess_value, risk_value, position(shortfall|healthy|excess)`. New [models/NodeState.ts] + `/api/node-states`. **This version of NodeState persists only non-healthy positions + zone/tier rollups** (volume guard at 100K+ SKUs; cap logged, not silent).
+One row per `(run_id, node_id, sku)`: keys + `node_name, cluster_id, zone, tier, parent_node_id` + denormalized `bu, vertical, category, seller_type, seller_id` + `current_stock` (EFFECTIVE: on-hand + scheduled inbound + initiated transfer-in) `, norm_doh, avg_daily_demand, projected_doh, surplus_qty, shortfall_qty, availability_pct, asp, excess_value, risk_value, position(below_ss|below_norm|healthy|excess)`. **Plus the action/remediation fields (§4.8):** `safety_stock_units, norm_units, national_cover_days, national_sufficient, open_po_qty, recommended_action, action_qty, bridge_qty, action_severity, requires_approval, transfer_cost_per_unit, margin_per_unit, vendor_lead_days, transfer_lt, auto_execute_eligible`. New [models/NodeState.ts] + `/api/node-states`. **Persists non-healthy positions + review-eligible healthy rows** (within `MAX_REVIEW_FREQ_DAYS` above norm); volume guard at 100K+ SKUs, cap logged not silent.
 
 ### 4.4 Denormalization onto Recommendation
 
-Add `bu, vertical, category, seller_type, seller_id, zone, tier` to Recommendation + write path. Powers Stockout Watch & global filters with no join.
+Add `bu, vertical, category, seller_type, seller_id, zone, tier` to Recommendation + write path. Powers the Action Center & global filters with no join.
 
 ### 4.5 Fulfillment simulation — `lib/fulfillment.ts` (NEW)
 
@@ -150,7 +150,24 @@ Demand-allocation waterfall over the horizon using `zone/tier/parent_node_id` on
 
 ### 4.6 Run model additions
 
-`cluster_fulfillment_pct, zonal_fulfillment_pct, availability_pct, total_excess_value, total_risk_value, zone_rollups, prev_run_id`.
+`cluster_fulfillment_pct, zonal_fulfillment_pct, availability_pct, total_excess_value, total_risk_value, total_nodestates, hierarchy_derived, zone_rollups, prev_run_id`.
+
+### 4.7 NEW inputs — `safety_stock.csv` + `open_pos.csv`
+
+- **`safety_stock.csv`** (`node_id, sku, safety_stock_days`) — SS in **days**; `SS_units = days × demand`. Sets the critical floor; missing rows fall back to `min_doh` as the SS proxy (until statistical SS lands, §7.2).
+- **`open_pos.csv`** (`po_id, node_id, sku, qty` + `raised_date, vendor_id, status`) — ledger of **all non-cancelled, not-yet-scheduled** POs. Distinct from `scheduled_pos` (which carry an appointment and count as effective stock). Drives Schedule-Appointment vs Raise-PO.
+- Both optional; wired into normalize, V2 templates/guide, upload config, one-click samples.
+
+### 4.8 Inventory bands & action intelligence (`lib/metrics.ts`, `lib/actionPlanner.ts`)
+
+**Bands** on EFFECTIVE stock (single definition in `lib/metrics.ts`): `below_ss` (`eff < SS`), `below_norm` (`< norm`, ROP = norm = `min_doh×demand`), `excess` (`> norm×2`), else `healthy`. Order-up-to level `S = (norm_days + review_freq_days) × demand`; **review frequency is a planner selector** (default Weekly). National sufficiency = `national_effective_stock ≥ 1.5 × Σ(norm_units)`.
+
+**Action agent** (deterministic, `lib/actionPlanner.ts`) — one recommended action per SKU-node, recommends + escalates (never auto-executes):
+- `below_ss` → escalate **gate** (`requires_approval`), still showing the concrete remediation action.
+- Reorder waterfall: open-PO-covers-norm → **schedule_appointment**; national-sufficient + economical transfer → **transfer**; vendor LT > transfer LT → **bridge_transfer_plus_po** (transfer the LT-gap + PO); else → **order_topup** (purchase). **Economic gating:** transfer only when `cost/u < margin/u`, else purchase.
+- `healthy` → **po_review** (top-up toward `S` if a review is due) or none. `excess` → **Excess Radar** (redeploy/liquidate).
+
+> The full derivation, the agentic UX, and deferrals live in [REMEDIATION_PLAN.md](REMEDIATION_PLAN.md) (§1–§8, marked **IMPLEMENTED**).
 
 ---
 
@@ -159,7 +176,7 @@ Demand-allocation waterfall over the horizon using `zone/tier/parent_node_id` on
 ```
 COMMAND CENTER          PLANNING                 ANALYTICS
   Briefing      (new)     Data & Run (=Dashboard)   Visualizations
-  Stockout Watch(new)     Recommendations           Pivot Builder
+  Action Center (new)     Recommendations           Pivot Builder
   Excess Radar  (new)     Scenarios                 History
   Control Tower           Optimized Plan            Compare
 ```
@@ -182,20 +199,31 @@ Loads `runs[0]` + NodeState aggregates + recs + insights on mount; empty-state C
 3. **Loss-Attribution panel** *(Phase 1, §7.4)* — network-level waterfall of *why demand was missed* (forecast error / PO delay / vendor unavailable / capacity block / no source). Placeholder card in the 3-screen build; populated when §7.4 lands.
 4. **Inbound Today** — per node appts, scheduled units, inbound capacity, util %, ⚠ >100%. Read-only preview of deferred Inbound screen.
 5. **Zone × Tier availability heatmap** + per-zone fulfillment %.
-6. **Top-10 exceptions** — SKU, node, DOH, recommended action, one-line why (grounded, §7.6); row → Stockout Watch.
+6. **Top-10 exceptions** — SKU, node, DOH, recommended action, one-line why (grounded, §7.6); row → Action Center.
 
-### 6.2 Stockout Watch
+Tiles use the bands: **Critical (below SS)** count + **Replenish (below norm)** count.
 
-Union of `recommendations` (fixable) + `no_feasible_source`/`high_risk_sku` insights (unfixable), dimension-enriched. Cover-window **<3/7/14d**; sort by **revenue-at-risk** (`gmv_protected`; fallback "Risk Score" when asp missing). Columns: ☐ | SKU | Node | DOH | Demand/d | Rev@Risk | Recommended Action (engine's chosen candidate) | Confidence (**documented formula**, §7.5). Bulk → Transfer/PO batch / Export. Each row opens its **DecisionBrief** (§7.5).
+### 6.2 Action Center *(merged Stockout Watch + Actions Required — PRD remediation §4/§7b)*
+
+Action-centric worklist over the bands (§4.8). Sourced from NodeState (`below_ss / below_norm / healthy`) joined to recommendations (DecisionBrief + transfer viability), with the action recomputed live as the **review-frequency selector** changes.
+
+- **Columns:** ☐ | SKU | Node | **Band** (color-themed: Critical=red, Replenish=amber, Healthy=green) | Eff / SS / Norm | Nat. cover | **Recommended Action** (schedule / transfer / bridge+PO / raise-PO / PO-review, with `approve` gate on critical) | Rev@Risk | Confidence | **Disposition** (Approve / Drop buttons + undo).
+- **Smart filters:** Band / Action class / Status (pending·approved·dropped·staged); **sort on every column** (asc/desc); **check-all**; row cap with "refine filters" note for 1000s of rows.
+- **Bulk bar:** Approve · Drop · Stage · **Unstage** · Export. **Staged tray** grouped by action type (Export queue / Unstage all / Execute — *gated, deferred*).
+- **Three workflow popups** (launch buttons, not tabs) — each with a headline explaining the classification + complete-the-flow buttons:
+  - **Auto-pilot** — stage logical/only next-step actions for automation (execution deferred).
+  - **Critical Review** — below-SS items, manual per-row approval (HITL).
+  - **Analyse** — review + bulk/one-by-one approve or drop.
+- Per-row expand → grounded **DecisionBrief** (§7.5/§7.6). Excess positions are handled on Excess Radar.
 
 ### 6.3 Excess Radar
 
-NodeState `position=excess` rows. Threshold norm×{1.5/2/3}; Σ ₹ tied. Columns: SKU | Node | DOH | Excess Qty | ₹ Tied | Disposition (**Redeploy** within cluster/zone per forward-can't-serve-cross-cluster rule / **Hold** if recovering / **Liquidate** if no zone demand). Redeploy targets = Stockout Watch's sources.
+NodeState `position=excess` rows (effective stock `> norm×2`). Threshold selector norm×{2/3/4}; Σ ₹ tied. Columns: SKU | Node | Zone/Tier | DOH | Excess Qty | ₹ Tied | Disposition (**Redeploy** within cluster/zone per forward-can't-serve-cross-cluster rule / **Hold** if shortfall exists but unreachable / **Liquidate** if no network demand). Redeploy targets = the Action Center's transfer destinations.
 
 ### 6.4 Deferred screens (specified, not built now)
 
 - **Network Map** — visual 2-tier topology (deep spine, forward nodes hanging off their parent), nodes colored by health, transfer flows as arrows (width = qty); node drill-down (availability, cluster fulfillment, inbound, open transfers). Encodes the forward-receives-only-from-parent-deep rule.
-- **Decision Workbench** — per-shortfall **decision card** rendering the existing `candidate_actions[]`: Transfer vs Buy, with surplus / lead-time / cost / MOQ, a plain-language firing rule, and Accept/Override/Skip/Split; tabs Decision Queue / Transfer Batch / PO Batch; consumes Stockout Watch's batches. **This is the front-end of the Phase-2 optimization core (§7.1)** — the 4-variable decision it surfaces becomes a real joint solve once the optimizer lands.
+- **Decision Workbench** — per-shortfall **decision card** rendering the existing `candidate_actions[]`: Transfer vs Buy, with surplus / lead-time / cost / MOQ, a plain-language firing rule, and Accept/Override/Skip/Split; tabs Decision Queue / Transfer Batch / PO Batch; consumes the Action Center's batches. **This is the front-end of the Phase-2 optimization core (§7.1)** — the 4-variable decision it surfaces becomes a real joint solve once the optimizer lands.
 - **Inbound & Capacity** — per-node receiving load vs capacity, breach detail with defer suggestions and downstream DOH impact, transfer-inbound vs PO-inbound split. Briefing's Inbound panel (§6.1) is its read-only preview.
 
 ---
@@ -353,7 +381,7 @@ The PRD's screen build = **Phase 0/1 of Track A**.
 
 1. **Data + Phase-0 foundations** — `lib/metrics.ts`; `sku_master` input + sample; extend `cluster_definition` + sample; `NodeState` model + `/api/node-states`; `lib/fulfillment.ts`; denormalize dimensions + zone/tier; `DecisionBrief` + confidence formula + dormant autonomy fields on Recommendation; censored-demand/missing-SOH validation flags; grounded annotator + replication spot-check; Run model additions; wire all into `handleGenerate`.
 2. **Chrome + Briefing** — grouped nav; metric strip; global filter bar; Briefing (loads last run; loss-attribution panel as placeholder until Phase 1).
-3. **Stockout Watch** — incl. per-row DecisionBrief.
+3. **Action Center** — bands + action agent + workflow popups; per-row DecisionBrief.
 4. **Excess Radar.**
 
 Each step independently reviewable; deferred screens + stale Lyzr scaffolding untouched.

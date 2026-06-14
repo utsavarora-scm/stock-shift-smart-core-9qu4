@@ -12,6 +12,10 @@ import type {
   NormalizedScheduledPo,
   NormalizedSkuEconomics,
   NormalizedSkuMaster,
+  NormalizedSafetyStock,
+  NormalizedOpenPo,
+  SafetyStockRow,
+  OpenPoRow,
   NormalizedWarehouseCapacity,
   ParsedInputs,
   PlanningInputV2,
@@ -239,6 +243,32 @@ function normalizeSkuMaster(rows: SkuMasterRow[] = [], issues: ValidationIssue[]
   })
 }
 
+function normalizeSafetyStock(rows: SafetyStockRow[] = [], issues: ValidationIssue[]): NormalizedSafetyStock[] {
+  return rows.flatMap((row, idx) => {
+    const r = idx + 2
+    const days = parseNumber(row.safety_stock_days)
+    if (!blankToUndefined(row.node_id) || !blankToUndefined(row.sku) || days === undefined) {
+      issues.push(issue('error', 'safety_stock.csv', 'Row skipped. node_id, sku, and safety_stock_days are required.', r))
+      return []
+    }
+    return [{ node_id: row.node_id.trim(), sku: row.sku.trim(), safety_stock_days: days }]
+  })
+}
+
+function normalizeOpenPos(rows: OpenPoRow[] = [], issues: ValidationIssue[]): NormalizedOpenPo[] {
+  return rows.flatMap((row, idx) => {
+    const r = idx + 2
+    const qty = parseNumber(row.qty)
+    const status = blankToUndefined(row.status)?.toLowerCase() || 'open'
+    if (!blankToUndefined(row.po_id) || !blankToUndefined(row.node_id) || !blankToUndefined(row.sku) || qty === undefined) {
+      issues.push(issue('error', 'open_pos.csv', 'Row skipped. po_id, node_id, sku, qty are required.', r))
+      return []
+    }
+    if (status === 'cancelled' || status === 'canceled') return [] // ledger holds non-cancelled only
+    return [{ po_id: row.po_id.trim(), node_id: row.node_id.trim(), sku: row.sku.trim(), qty, raised_date: normalizeDate(row.raised_date), vendor_id: blankToUndefined(row.vendor_id), status }]
+  })
+}
+
 function normalizeCapacity(rows: WarehouseCapacityRow[] = [], issues: ValidationIssue[]): NormalizedWarehouseCapacity[] {
   return rows.flatMap((row, idx) => {
     const r = idx + 2
@@ -311,6 +341,8 @@ export function normalizeAdvancedInputs(raw: AdvancedRawInputs = {}, matchedPlan
     category_mix_constraints: normalizeMix(raw.category_mix_constraints, validation_issues),
     lane_overrides: normalizeLaneOverrides(raw.lane_overrides, validation_issues),
     sku_master: normalizeSkuMaster(raw.sku_master, validation_issues),
+    safety_stock: normalizeSafetyStock(raw.safety_stock, validation_issues),
+    open_pos: normalizeOpenPos(raw.open_pos, validation_issues),
     data_quality_flags: [],
     validation_issues,
   }

@@ -1,4 +1,8 @@
 sku,bu,vertical,category,seller_type,seller_id,brand,description
-SKU-A100,Electronics,Mobiles,smartphones,FBF,SLR-001,Acme,Acme 5G Smartphone 128GB
-SKU-B200,Home,Kitchen,cookware,Marketplace,SLR-114,HomeCo,Non-stick Frying Pan 24cm
-SKU-C300,Electronics,Audio,headphones,FBF,SLR-001,Acme,Acme Wireless Earbuds
+SKU-A100,Electronics,Mobiles,smartphones,FBF,SLR-001,Acme,5G Smartphone 128GB
+SKU-B200,Home,Kitchen,cookware,Marketplace,SLR-114,HomeCo,Non-stick Pan 24cm
+SKU-C300,Electronics,Audio,headphones,FBF,SLR-001,Acme,Wireless Earbuds
+SKU-D400,Fashion,Footwear,sneakers,Marketplace,SLR-220,StepUp,Running Shoes
+SKU-E500,Home,Furnishing,bedsheets,Direct,SLR-330,SleepWell,Cotton Bedsheet King
+SKU-F600,Grocery,Staples,atta,Direct,SLR-440,DailyGrain,Whole Wheat Atta 10kg
+SKU-H800,Beauty,Skincare,cream,Marketplace,SLR-550,GlowCo,Day Cream 50g

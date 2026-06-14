@@ -18,15 +18,21 @@ import type {
 } from './types'
 import {
   availabilityPct,
-  classifyPosition,
+  classifyBand,
   excessValue,
   normUnits,
   projectedDoh,
   riskValue,
+  safetyStockUnits,
   shortfallQty,
   surplusQty,
+  nationalSufficient as isNationalSufficient,
+  orderUpToLevel,
+  DEFAULT_REVIEW_FREQ_DAYS,
+  SS_FALLBACK_FRACTION,
 } from './metrics'
 import { buildSkuDimensionLookup } from './planningV2'
+import { planAction } from './actionPlanner'
 
 interface NodeMeta {
   node_id: string
@@ -77,7 +83,10 @@ export function computeFulfillment(
 ): { fulfillment: FulfillmentResult; nodeStates: NodeStateRow[] } {
   const { meta, derived } = buildNodeMeta(inputs)
   const dimsFor = buildSkuDimensionLookup(planning)
+  const econBySku = new Map(planning.sku_economics.map(e => [e.sku, e]))
   const aspBySku = new Map(planning.sku_economics.map(e => [e.sku, e.asp]))
+  const DEFAULT_TRANSFER_COST = 8 // inter-cluster default ₹/unit (deep→forward); lane override wins
+  const laneCostByKey = new Map(planning.lane_overrides.filter(l => l.cost_per_unit !== undefined).map(l => [`${l.source_node_id}__${l.dest_node_id}`, l.cost_per_unit as number]))
 
   // ── stock, demand, norm, min lead-time ───────────────────────────────────
   const stockMap = new Map<string, number>()
@@ -105,51 +114,83 @@ export function computeFulfillment(
   // All (node, sku) keys that have either stock or demand.
   const allKeys = new Set<string>(Array.from(stockMap.keys()).concat(Array.from(demandSum.keys())))
 
-  // ── NodeState rows (non-healthy only persisted; PRD §4.3 volume guard) ────
+  // Remediation inputs (PRD remediation §1/§3): SS days, open-PO qty, national rollup.
+  const ssDaysMap = new Map<string, number>()
+  planning.safety_stock.forEach(s => ssDaysMap.set(`${s.node_id}__${s.sku}`, s.safety_stock_days))
+  const openPoQtyMap = new Map<string, number>()
+  planning.open_pos.forEach(p => { const k = `${p.node_id}__${p.sku}`; openPoQtyMap.set(k, (openPoQtyMap.get(k) || 0) + p.qty) })
+
+  // National rollup per SKU: Σ effective stock, Σ norm units, Σ daily demand across nodes.
+  const natEff = new Map<string, number>(); const natNorm = new Map<string, number>(); const natDaily = new Map<string, number>()
+  allKeys.forEach(k => {
+    const [node_id, sku] = k.split('__')
+    if (!meta.get(node_id)) return
+    const stock = stockMap.get(k) ?? 0
+    const avgDaily = (demandSum.get(k) ?? 0) / (demandDays.get(k)?.size || 1)
+    const normDoh = normMap.get(k) ?? 0
+    natEff.set(sku, (natEff.get(sku) || 0) + stock)
+    natNorm.set(sku, (natNorm.get(sku) || 0) + normUnits(normDoh, avgDaily))
+    natDaily.set(sku, (natDaily.get(sku) || 0) + avgDaily)
+  })
+
+  // ── NodeState rows: non-healthy + review-eligible healthy (PRD volume guard) ──
   const nodeStates: NodeStateRow[] = []
-  // Availability accumulation for the zone×tier heatmap (demand/norm-weighted).
   const zoneTierAcc = new Map<string, { availWeighted: number; weight: number; nodes: Set<string> }>()
 
   allKeys.forEach(k => {
     const [node_id, sku] = k.split('__')
     const m = meta.get(node_id)
     if (!m) return
-    const stock = stockMap.get(k) ?? 0
-    const totalDemand = demandSum.get(k) ?? 0
-    const days = demandDays.get(k)?.size || 1
-    const avgDaily = totalDemand / days
+    const stock = stockMap.get(k) ?? 0 // EFFECTIVE stock — POs + in-transit already folded in
+    const avgDaily = (demandSum.get(k) ?? 0) / (demandDays.get(k)?.size || 1)
     const normDoh = normMap.get(k) ?? 0
     const lt = minLtByNode.get(node_id) ?? 1
     const projDoh = projectedDoh(stock, avgDaily, lt)
     const surplus = surplusQty(stock, avgDaily, normDoh)
     const short = shortfallQty(stock, avgDaily, normDoh)
     const avail = availabilityPct(stock, avgDaily, normDoh)
-    const position = classifyPosition(stock, avgDaily, normDoh)
+    const normTarget = normUnits(normDoh, avgDaily)
+    // Fallback SS = a fraction of norm (not = norm) so a Replenish band exists without safety_stock.csv.
+    const ssDays = ssDaysMap.get(k) ?? normDoh * SS_FALLBACK_FRACTION
+    const ssUnits = safetyStockUnits(ssDays, avgDaily)
+    const band = classifyBand(stock, ssUnits, normTarget, avgDaily)
     const asp = aspBySku.get(sku)
 
-    // Zone×tier availability rollup (weight by norm target units; skip undefined demand/norm).
-    const w = normUnits(normDoh, avgDaily)
-    if (w > 0) {
+    // Zone×tier availability rollup (norm-weighted).
+    if (normTarget > 0) {
       const zk = `${m.zone}__${m.tier}`
       if (!zoneTierAcc.has(zk)) zoneTierAcc.set(zk, { availWeighted: 0, weight: 0, nodes: new Set() })
       const acc = zoneTierAcc.get(zk)!
-      acc.availWeighted += avail * w
-      acc.weight += w
-      acc.nodes.add(node_id)
+      acc.availWeighted += avail * normTarget; acc.weight += normTarget; acc.nodes.add(node_id)
     }
 
-    if (position === 'healthy') return
+    // Volume guard (PRD §4.3): persist non-healthy always; healthy ONLY if genuinely due for a
+    // periodic top-up at the default review cadence (stock below the order-up-to level S). This
+    // bounds the persisted set to near-reorder healthy nodes rather than every healthy SKU.
+    if (band === 'healthy' && !(avgDaily > 0 && stock < orderUpToLevel(normDoh, DEFAULT_REVIEW_FREQ_DAYS, avgDaily))) return
+
+    const openPoQty = openPoQtyMap.get(k) ?? 0
+    const natSuff = isNationalSufficient(natEff.get(sku) ?? 0, natNorm.get(sku) ?? 0)
+    const viableTransfer = (natEff.get(sku) ?? 0) - (natNorm.get(sku) ?? 0) > 0
+    const ndaily = natDaily.get(sku) ?? 0
+    const nationalCoverDays = ndaily > 0 ? (natEff.get(sku) ?? 0) / ndaily : 999
+    // §7b-B/C signals: transfer cost (parent-lane override or inter-cluster default), unit margin, vendor LT, transfer LT.
+    const econ = econBySku.get(sku)
+    const marginRate = econ?.margin_pct !== undefined ? (econ.margin_pct > 1 ? econ.margin_pct / 100 : econ.margin_pct) : 0
+    const marginPerUnit = econ?.asp !== undefined ? econ.asp * marginRate : 0
+    const transferCostPerUnit = laneCostByKey.get(`${m.parent_node_id}__${node_id}`) ?? DEFAULT_TRANSFER_COST
+    const vendorLeadDays = econ?.vendor_lead_days ?? 0
+    const action = planAction({
+      band, effectiveStock: stock, ssUnits, normUnits: normTarget, normDoh, avgDailyDemand: avgDaily,
+      nationalSufficient: natSuff, openPoQty, viableTransfer, reviewFreqDays: DEFAULT_REVIEW_FREQ_DAYS,
+      transferCostPerUnit, marginPerUnit, vendorLeadDays, transferLt: lt,
+    })
     const dims = dimsFor(sku)
     nodeStates.push({
       node_id, sku,
-      node_name: m.node_name,
-      cluster_id: m.cluster_id,
-      zone: m.zone,
-      tier: m.tier,
-      parent_node_id: m.parent_node_id,
-      bu: dims.bu, vertical: dims.vertical, category: dims.category,
-      seller_type: dims.seller_type, seller_id: dims.seller_id,
-      current_stock: stock,
+      node_name: m.node_name, cluster_id: m.cluster_id, zone: m.zone, tier: m.tier, parent_node_id: m.parent_node_id,
+      bu: dims.bu, vertical: dims.vertical, category: dims.category, seller_type: dims.seller_type, seller_id: dims.seller_id,
+      current_stock: Math.round(stock * 100) / 100,
       norm_doh: normDoh,
       avg_daily_demand: Math.round(avgDaily * 100) / 100,
       projected_doh: Number.isFinite(projDoh) ? Math.round(projDoh * 100) / 100 : 999,
@@ -159,7 +200,24 @@ export function computeFulfillment(
       asp,
       excess_value: Math.round(excessValue(surplus, asp) * 100) / 100,
       risk_value: Math.round(riskValue(short, asp) * 100) / 100,
-      position,
+      position: band,
+      safety_stock_units: Math.round(ssUnits * 100) / 100,
+      norm_units: Math.round(normTarget * 100) / 100,
+      national_cover_days: Number.isFinite(nationalCoverDays) ? Math.round(nationalCoverDays * 10) / 10 : 999,
+      national_sufficient: natSuff,
+      open_po_qty: Math.round(openPoQty * 100) / 100,
+      recommended_action: action.action,
+      action_rationale: action.rationale,
+      action_qty: action.qty,
+      action_severity: action.severity,
+      requires_approval: action.requiresApproval,
+      bridge_qty: action.bridgeQty,
+      auto_execute_eligible: action.autoEligible,
+      viable_transfer: viableTransfer,
+      transfer_cost_per_unit: transferCostPerUnit,
+      margin_per_unit: Math.round(marginPerUnit * 100) / 100,
+      vendor_lead_days: vendorLeadDays,
+      transfer_lt: lt,
     })
   })
 

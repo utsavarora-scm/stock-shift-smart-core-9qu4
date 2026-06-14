@@ -1,0 +1,4 @@
+transfer_id,source_node_id,dest_node_id,sku,qty,expected_arrival_date,status,linked_plan_line_uid
+TR-8001,N001,N002,SKU-F600,400,2026-06-16,in_transit,
+TR-8002,N003,N009,SKU-C300,350,2026-06-16,in_transit,
+TR-8003,N001,N005,SKU-A100,150,2026-06-17,in_transit,

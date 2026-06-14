@@ -1,0 +1,3 @@
+po_id,node_id,sku,qty,raised_date,vendor_id,status
+OPO-5001,N010,SKU-C300,200,2026-06-10,VEND-01,in_progress
+OPO-5002,N007,SKU-B200,120,2026-06-11,VEND-02,created

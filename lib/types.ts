@@ -79,6 +79,22 @@ export interface SkuMasterRow {
   description?: string
 }
 
+export interface SafetyStockRow {
+  node_id: string
+  sku: string
+  safety_stock_days?: string
+}
+
+export interface OpenPoRow {
+  po_id: string
+  node_id: string
+  sku: string
+  qty: string
+  raised_date?: string
+  vendor_id?: string
+  status?: string
+}
+
 export interface CategoryMixConstraintRow {
   node_id: string
   period_type: 'daily' | 'weekly' | string
@@ -108,6 +124,8 @@ export interface AdvancedRawInputs {
   category_mix_constraints?: CategoryMixConstraintRow[]
   lane_overrides?: LaneOverrideRow[]
   sku_master?: SkuMasterRow[]
+  safety_stock?: SafetyStockRow[]
+  open_pos?: OpenPoRow[]
 }
 
 export type ValidationLevel = 'error' | 'warning' | 'insight'
@@ -181,6 +199,22 @@ export interface NormalizedWarehouseCapacity {
 
 export type NetworkTier = 'deep' | 'forward'
 
+export interface NormalizedSafetyStock {
+  node_id: string
+  sku: string
+  safety_stock_days: number
+}
+
+export interface NormalizedOpenPo {
+  po_id: string
+  node_id: string
+  sku: string
+  qty: number
+  raised_date?: string
+  vendor_id?: string
+  status: string
+}
+
 export interface NormalizedSkuMaster {
   sku: string
   bu?: string
@@ -230,6 +264,8 @@ export interface PlanningInputV2 {
   category_mix_constraints: NormalizedCategoryMixConstraint[]
   lane_overrides: NormalizedLaneOverride[]
   sku_master: NormalizedSkuMaster[]
+  safety_stock: NormalizedSafetyStock[]
+  open_pos: NormalizedOpenPo[]
   /** SKU-nodes whose demand signal is censored/untrustworthy (lost-sales or missing-SOH). */
   data_quality_flags: DataQualityFlag[]
   validation_issues: ValidationIssue[]
@@ -402,7 +438,9 @@ export interface DecisionBrief {
   }
 }
 
-export type NodePosition = 'shortfall' | 'healthy' | 'excess'
+export type NodePosition = 'below_ss' | 'below_norm' | 'healthy' | 'excess'
+
+export type ActionType = 'schedule_appointment' | 'transfer' | 'order_topup' | 'bridge_transfer_plus_po' | 'po_review' | 'redeploy' | 'liquidate' | 'none'
 
 /** Per-(run,node,sku) snapshot persisted so Briefing/Excess work from the last run (PRD §4.3). */
 export interface NodeStateRow {
@@ -419,7 +457,7 @@ export interface NodeStateRow {
   category?: string
   seller_type?: string
   seller_id?: string
-  current_stock: number
+  current_stock: number // EFFECTIVE stock: on-hand + scheduled inbound + initiated transfer-in
   norm_doh: number
   avg_daily_demand: number
   projected_doh: number
@@ -430,6 +468,25 @@ export interface NodeStateRow {
   excess_value: number
   risk_value: number
   position: NodePosition
+  // Remediation fields (PRD remediation §1/§3)
+  safety_stock_units: number
+  norm_units: number
+  national_cover_days: number
+  national_sufficient: boolean
+  viable_transfer: boolean // network surplus exists for this SKU — single source of truth (§7b fix #3)
+  open_po_qty: number
+  recommended_action: ActionType
+  action_rationale: string
+  action_qty: number
+  action_severity: 'critical' | 'high' | 'medium' | 'low'
+  requires_approval: boolean // escalate gate (PRD §7b-A) — true for below_ss / critical
+  bridge_qty: number         // bridge transfer units when vendor LT > transfer LT (PRD §7b-B)
+  auto_execute_eligible: boolean
+  // Economic / lead-time signals so the Action Center can recompute the action live (PRD §7b-B/C)
+  transfer_cost_per_unit: number
+  margin_per_unit: number
+  vendor_lead_days: number
+  transfer_lt: number
 }
 
 /** Output of the fulfillment simulation (PRD §4.5). */

@@ -52,6 +52,24 @@ export const V2_CSV_TEMPLATES: CsvTemplate[] = [
     ],
   },
   {
+    name: 'Safety Stock',
+    filename: 'safety_stock.csv',
+    headers: ['node_id', 'sku', 'safety_stock_days'],
+    sampleRows: [
+      ['N05', 'SKU-A1001', '3'],
+      ['N08', 'SKU-B2050', '4'],
+    ],
+  },
+  {
+    name: 'Open POs',
+    filename: 'open_pos.csv',
+    headers: ['po_id', 'node_id', 'sku', 'qty', 'raised_date', 'vendor_id', 'status'],
+    sampleRows: [
+      ['OPO-5001', 'N03', 'SKU-A1001', '400', '2026-06-10', 'VEND-01', 'in_progress'],
+      ['OPO-5002', 'N09', 'SKU-B2050', '150', '2026-06-11', 'VEND-02', 'created'],
+    ],
+  },
+  {
     name: 'Warehouse Capacity',
     filename: 'warehouse_capacity.csv',
     headers: ['node_id', 'date', 'outbound_capacity_units', 'inbound_capacity_units'],
@@ -177,6 +195,18 @@ Fallbacks:
 
 - Missing category falls back to the category in sku_economics.csv.
 - A SKU present in inventory/forecast but absent from sku_master is bucketed as "Unmapped" across all dimensions and excluded from value-weighted metrics. It is still shown — never silently dropped.
+
+## safety_stock.csv
+
+Required columns when uploaded: node_id, sku, safety_stock_days.
+
+Safety stock is expressed in DAYS of cover; units = safety_stock_days × forecast demand. It sets the critical floor: effective stock below SS is a Critical (below-SS) action on the Action Center. Missing rows fall back to using the holding norm (min_doh) as the SS proxy until statistical safety stock is derived from demand/lead-time history.
+
+## open_pos.csv
+
+Required columns when uploaded: po_id, node_id, sku, qty. Optional: raised_date, vendor_id, status.
+
+The open-PO ledger holds all non-cancelled purchase orders that are NOT yet scheduled (created / in-progress / unscheduled). These are distinct from scheduled_pos (which carry an appointment_date and already count as scheduled inbound / effective stock). Open POs are supply on paper awaiting an inbound appointment; the Action Center uses them to choose Schedule Appointment (open PO would cover the norm) vs Order Top-up (no/insufficient open PO). Rows with status cancelled are ignored.
 
 ## warehouse_capacity.csv
 

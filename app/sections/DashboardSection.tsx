@@ -7,8 +7,9 @@ import { Badge } from '@/components/ui/badge'
 import { Progress } from '@/components/ui/progress'
 import { Loader2, Upload, FileText, CheckCircle2, AlertTriangle, X, BarChart3, Clock, Inbox, AlertCircle, Download, SlidersHorizontal, BookOpen } from 'lucide-react'
 import { parseCsv, rebalance } from '@/lib/rebalancer'
-import { buildEffectiveInputs, detectDataQualityFlags, enrichV2Result, normalizeAdvancedInputs, summarizeV2 } from '@/lib/planningV2'
-import { computeFulfillment } from '@/lib/fulfillment'
+import { buildEffectiveInputs, buildReconciliationReport, detectDataQualityFlags, enrichV2Result, normalizeAdvancedInputs, summarizeV2, type ReconciliationReport } from '@/lib/planningV2'
+import { computeFulfillment, computeSalesFulfillment } from '@/lib/fulfillment'
+import { computeForecastAccuracy } from '@/lib/forecastAccuracy'
 import { V2_CSV_TEMPLATES, V2_INPUT_GUIDE, templateToCsv } from '@/lib/v2InputGuide'
 import type { AdvancedRawInputs, ClusterRow, ForecastRow, InventoryRow, LeadTimeRow, NormRow, ParsedInputs, ValidationIssue } from '@/lib/types'
 
@@ -67,6 +68,7 @@ const ADVANCED_CSV_CONFIGS: Omit<CsvFile, 'file' | 'valid' | 'error'>[] = [
   { name: 'sku_master', label: 'SKU Master', requiredColumns: ['sku'] },
   { name: 'safety_stock', label: 'Safety Stock', requiredColumns: ['node_id', 'sku', 'safety_stock_days'] },
   { name: 'open_pos', label: 'Open POs', requiredColumns: ['po_id', 'node_id', 'sku', 'qty'] },
+  { name: 'actuals', label: 'Actuals (realized demand)', requiredColumns: ['node_id', 'sku', 'date', 'actual_qty'] },
 ]
 
 function downloadText(filename: string, text: string, type = 'text/plain;charset=utf-8') {
@@ -94,6 +96,7 @@ export default function DashboardSection({
     ADVANCED_CSV_CONFIGS.map(c => ({ ...c, file: null, valid: null, error: '' }))
   )
   const [advancedIssues, setAdvancedIssues] = useState<ValidationIssue[]>([])
+  const [reconciliation, setReconciliation] = useState<ReconciliationReport | null>(null)
 
   const allValid = csvFiles.every(f => f.valid === true)
   const allAdvancedValid = advancedFiles.every(f => f.valid !== false)
@@ -171,10 +174,16 @@ export default function DashboardSection({
       // pipeline supply is folded in (PRD §7.3). Flags feed insights + confidence capping.
       planning.data_quality_flags = detectDataQualityFlags(inputs)
       setAdvancedIssues(planning.validation_issues)
+      setReconciliation(buildReconciliationReport(inputs, planning))
       const effectiveInputs = buildEffectiveInputs(inputs, planning)
       const { recommendations: top50, exceptions: localExceptions } = rebalance(effectiveInputs)
       // Fulfillment simulation + NodeState snapshot on post-pipeline effective stock (PRD §4.5).
-      const { fulfillment, nodeStates } = computeFulfillment(effectiveInputs, planning)
+      const { fulfillment, nodeStates } = computeFulfillment(effectiveInputs, planning, top50)
+      // Post-hoc outcomes from realized demand (PRD §7.2/§8.1) — only when actuals.csv was uploaded.
+      const hasActuals = planning.actuals.length > 0
+      // Sales fulfillment uses the ORIGINAL on-hand snapshot (pre-pipeline) vs realized demand.
+      const salesFulfillment = hasActuals ? computeSalesFulfillment(inputs, planning.actuals) : null
+      const accuracy = hasActuals ? computeForecastAccuracy(inputs, planning) : null
 
       setGenStep(3)
       setGenProgress('Saving to database...')
@@ -254,7 +263,27 @@ export default function DashboardSection({
           total_risk_value: Math.round(totalRiskValue * 100) / 100,
           total_nodestates: nodeStates.length,
           hierarchy_derived: fulfillment.hierarchy_derived,
-          zone_rollups: { per_zone: fulfillment.per_zone, per_cluster: fulfillment.per_cluster, zone_tier_availability: fulfillment.zone_tier_availability },
+          // Inventory-position coverage (PRD §7.9) — sparkline trend source.
+          zonal_norm_coverage_pct: fulfillment.zonal_norm_coverage_pct,
+          cluster_norm_coverage_pct: fulfillment.cluster_norm_coverage_pct,
+          zonal_ss_coverage_pct: fulfillment.zonal_ss_coverage_pct,
+          cluster_ss_coverage_pct: fulfillment.cluster_ss_coverage_pct,
+          // Post-hoc outcomes (from actuals.csv) — 0/false when actuals absent.
+          has_actuals: hasActuals,
+          sales_cluster_fulfillment_pct: salesFulfillment?.cluster_fulfillment_pct ?? 0,
+          sales_zonal_fulfillment_pct: salesFulfillment?.zonal_fulfillment_pct ?? 0,
+          wmape_pct: accuracy?.wmape_pct ?? 0,
+          bias_pct: accuracy?.bias_pct ?? 0,
+          zone_rollups: {
+            per_zone: fulfillment.per_zone,
+            per_cluster: fulfillment.per_cluster,
+            zone_tier_availability: fulfillment.zone_tier_availability,
+            per_zone_coverage: fulfillment.per_zone_coverage,
+            per_cluster_coverage: fulfillment.per_cluster_coverage,
+            sales_per_zone: salesFulfillment?.per_zone ?? [],
+            sales_per_cluster: salesFulfillment?.per_cluster ?? [],
+            accuracy: accuracy ?? null,
+          },
           prev_run_id: prevRunId || '',
         }),
       })
@@ -366,7 +395,7 @@ export default function DashboardSection({
         <CardHeader className="pb-2 flex flex-row items-center justify-between">
           <CardTitle className="text-sm font-semibold">Upload CSV Files</CardTitle>
           <div className="flex items-center gap-3">
-            <a href="#" onClick={(e) => { e.preventDefault(); const files = ['cluster_definition','inventory_snapshot','holding_norms','demand_forecast','lead_times','sku_master','sku_economics','safety_stock','open_pos','scheduled_pos','in_transit_transfers']; files.forEach((f, i) => setTimeout(() => { const a = document.createElement('a'); a.href = `/samples/${f}.csv`; a.download = `${f}.csv`; document.body.appendChild(a); a.click(); document.body.removeChild(a) }, i * 250)) }} className="flex items-center gap-1.5 text-xs text-primary hover:underline cursor-pointer">
+            <a href="#" onClick={(e) => { e.preventDefault(); const files = ['cluster_definition','inventory_snapshot','holding_norms','demand_forecast','lead_times','sku_master','sku_economics','safety_stock','open_pos','scheduled_pos','in_transit_transfers','actuals']; files.forEach((f, i) => setTimeout(() => { const a = document.createElement('a'); a.href = `/samples/${f}.csv`; a.download = `${f}.csv`; document.body.appendChild(a); a.click(); document.body.removeChild(a) }, i * 250)) }} className="flex items-center gap-1.5 text-xs text-primary hover:underline cursor-pointer">
               <Download className="w-3.5 h-3.5" />Download Samples
             </a>
             <button onClick={() => downloadText('v2_input_upload_guide.md', V2_INPUT_GUIDE)} className="flex items-center gap-1.5 text-xs text-primary hover:underline">
@@ -457,6 +486,52 @@ export default function DashboardSection({
               <p className="text-xs text-muted-foreground pl-7">{genProgress}</p>
             )}
             <Progress value={(genStep / 5) * 100} className="h-1.5 mt-2" />
+          </CardContent>
+        </Card>
+      )}
+
+      {reconciliation && genStep === 5 && (
+        <Card className="border shadow-none rounded-sm">
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm font-semibold flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-600" />Master-Data Reconciliation
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="p-4 pt-0">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
+              {[
+                { label: 'Unmapped SKUs', count: reconciliation.totals.unmapped_sku_count, tone: reconciliation.totals.unmapped_sku_count > 0 ? 'text-amber-600' : 'text-muted-foreground' },
+                { label: 'Missing hierarchy', count: reconciliation.totals.missing_hierarchy_count, tone: reconciliation.totals.missing_hierarchy_count > 0 ? 'text-amber-600' : 'text-muted-foreground' },
+                { label: 'Missing economics', count: reconciliation.totals.missing_economics_count, tone: reconciliation.totals.missing_economics_count > 0 ? 'text-muted-foreground' : 'text-muted-foreground' },
+                { label: 'Orphaned lanes', count: reconciliation.totals.orphaned_lane_count, tone: reconciliation.totals.orphaned_lane_count > 0 ? 'text-amber-600' : 'text-muted-foreground' },
+              ].map(({ label, count, tone }) => (
+                <div key={label} className="border rounded-sm p-3">
+                  <p className="text-[10px] text-muted-foreground">{label}</p>
+                  <p className={`text-xl font-semibold ${tone}`}>{count}</p>
+                </div>
+              ))}
+            </div>
+            {reconciliation.totals.unmapped_sku_count > 0 && (
+              <div className="text-xs mb-2">
+                <p className="font-medium text-muted-foreground mb-1">Unmapped SKUs (no sku_master row — excluded from value metrics):</p>
+                <p className="text-muted-foreground">{reconciliation.unmapped_skus.slice(0, 10).join(', ')}{reconciliation.unmapped_skus.length > 10 ? ` + ${reconciliation.unmapped_skus.length - 10} more` : ''}</p>
+              </div>
+            )}
+            {reconciliation.missing_hierarchy_nodes.length > 0 && (
+              <div className="text-xs mb-2">
+                <p className="font-medium text-muted-foreground mb-1">Nodes with missing zone / tier / parent (fulfillment metrics are derived / low-confidence):</p>
+                <p className="text-muted-foreground">{reconciliation.missing_hierarchy_nodes.slice(0, 5).map(n => `${n.node_name} (${n.missing.join(', ')})`).join(' · ')}{reconciliation.missing_hierarchy_nodes.length > 5 ? ` + ${reconciliation.missing_hierarchy_nodes.length - 5} more` : ''}</p>
+              </div>
+            )}
+            {reconciliation.orphaned_lanes.length > 0 && (
+              <div className="text-xs">
+                <p className="font-medium text-muted-foreground mb-1">Orphaned lanes (source or dest not in cluster_definition):</p>
+                <p className="text-muted-foreground">{reconciliation.orphaned_lanes.slice(0, 5).map(l => `${l.source_node_id}→${l.dest_node_id}`).join(', ')}{reconciliation.orphaned_lanes.length > 5 ? ` + ${reconciliation.orphaned_lanes.length - 5} more` : ''}</p>
+              </div>
+            )}
+            {reconciliation.totals.unmapped_sku_count === 0 && reconciliation.totals.missing_hierarchy_count === 0 && reconciliation.totals.orphaned_lane_count === 0 && (
+              <p className="text-xs text-emerald-600">All master-data checks passed — no gaps detected.</p>
+            )}
           </CardContent>
         </Card>
       )}

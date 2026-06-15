@@ -14,6 +14,8 @@ import type {
   NormalizedSkuMaster,
   NormalizedSafetyStock,
   NormalizedOpenPo,
+  NormalizedActual,
+  ActualsRow,
   SafetyStockRow,
   OpenPoRow,
   NormalizedWarehouseCapacity,
@@ -269,6 +271,19 @@ function normalizeOpenPos(rows: OpenPoRow[] = [], issues: ValidationIssue[]): No
   })
 }
 
+function normalizeActuals(rows: ActualsRow[] = [], issues: ValidationIssue[]): NormalizedActual[] {
+  return rows.flatMap((row, idx) => {
+    const r = idx + 2
+    const qty = parseNumber(row.actual_qty)
+    const date = normalizeDate(row.date)
+    if (!blankToUndefined(row.node_id) || !blankToUndefined(row.sku) || !date || qty === undefined) {
+      issues.push(issue('error', 'actuals.csv', 'Row skipped. node_id, sku, date, and a numeric actual_qty are required.', r))
+      return []
+    }
+    return [{ node_id: row.node_id.trim(), sku: row.sku.trim(), date, actual_qty: qty }]
+  })
+}
+
 function normalizeCapacity(rows: WarehouseCapacityRow[] = [], issues: ValidationIssue[]): NormalizedWarehouseCapacity[] {
   return rows.flatMap((row, idx) => {
     const r = idx + 2
@@ -343,6 +358,7 @@ export function normalizeAdvancedInputs(raw: AdvancedRawInputs = {}, matchedPlan
     sku_master: normalizeSkuMaster(raw.sku_master, validation_issues),
     safety_stock: normalizeSafetyStock(raw.safety_stock, validation_issues),
     open_pos: normalizeOpenPos(raw.open_pos, validation_issues),
+    actuals: normalizeActuals(raw.actuals, validation_issues),
     data_quality_flags: [],
     validation_issues,
   }
@@ -882,6 +898,63 @@ export function enrichV2Result(params: {
   })
 
   return { recommendations: enriched, insights, candidates }
+}
+
+export interface ReconciliationReport {
+  unmapped_skus: string[]
+  missing_hierarchy_nodes: { node_id: string; node_name: string; missing: string[] }[]
+  missing_economics_skus: string[]
+  orphaned_lanes: { source_node_id: string; dest_node_id: string }[]
+  totals: { unmapped_sku_count: number; missing_hierarchy_count: number; missing_economics_count: number; orphaned_lane_count: number }
+}
+
+/**
+ * Master-data reconciliation report (PRD §7.12).
+ * Computable from current upload — no history required.
+ * Surfaces the "Unmapped" universe and feeds the confidence formula's data_completeness.
+ */
+export function buildReconciliationReport(inputs: ParsedInputs, planning: PlanningInputV2): ReconciliationReport {
+  const masterSkus = new Set(planning.sku_master.map(m => m.sku))
+  const econSkus = new Set(planning.sku_economics.map(e => e.sku))
+  const clusterNodeIds = new Set(inputs.clusters.map(c => c.node_id))
+
+  // SKUs appearing in inventory or forecast but missing from sku_master.
+  const dataSkus = new Set<string>()
+  inputs.inventory.forEach(r => dataSkus.add(r.sku))
+  inputs.forecast.forEach(r => dataSkus.add(r.sku))
+  const unmapped_skus = Array.from(dataSkus).filter(s => !masterSkus.has(s)).sort()
+
+  // Nodes missing zone, tier, or parent_node_id in cluster_definition.
+  const missing_hierarchy_nodes = inputs.clusters
+    .map(c => {
+      const missing: string[] = []
+      if (!c.zone) missing.push('zone')
+      if (!c.tier) missing.push('tier')
+      if (!c.parent_node_id) missing.push('parent_node_id')
+      return missing.length > 0 ? { node_id: c.node_id, node_name: c.node_name || c.node_id, missing } : null
+    })
+    .filter((x): x is NonNullable<typeof x> => x !== null)
+
+  // SKUs in inventory/forecast with no sku_economics row.
+  const missing_economics_skus = Array.from(dataSkus).filter(s => !econSkus.has(s)).sort()
+
+  // Lead-time lanes whose source or dest is not in cluster_definition.
+  const orphaned_lanes = inputs.leadTimes
+    .filter(lt => !clusterNodeIds.has(lt.source_node_id) || !clusterNodeIds.has(lt.dest_node_id))
+    .map(lt => ({ source_node_id: lt.source_node_id, dest_node_id: lt.dest_node_id }))
+
+  return {
+    unmapped_skus,
+    missing_hierarchy_nodes,
+    missing_economics_skus,
+    orphaned_lanes,
+    totals: {
+      unmapped_sku_count: unmapped_skus.length,
+      missing_hierarchy_count: missing_hierarchy_nodes.length,
+      missing_economics_count: missing_economics_skus.length,
+      orphaned_lane_count: orphaned_lanes.length,
+    },
+  }
 }
 
 export function summarizeV2(recommendations: Recommendation[], insights: RebalanceException[], candidates: RecommendationCandidate[]) {

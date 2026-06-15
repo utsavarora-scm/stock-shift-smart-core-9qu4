@@ -11,14 +11,16 @@ import React, { useMemo } from 'react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { ArrowRight, TrendingUp, TrendingDown, Minus, PackageX, ShoppingCart, Ban, RefreshCw, Boxes, AlertTriangle, Truck, Layers } from 'lucide-react'
+import { ArrowRight, TrendingUp, TrendingDown, Minus, PackageX, ShoppingCart, Ban, RefreshCw, Boxes, AlertTriangle, Truck, Layers, BarChart2, Gauge, Target } from 'lucide-react'
 import {
-  type GlobalFilters, matchesFilters, fmtCurrency, fmtNum, fmtPct, healthClass, healthBg, FULFILLMENT_TARGET_PCT, isLegacyRun, LegacyRunBanner,
+  type GlobalFilters, matchesFilters, fmtCurrency, fmtNum, fmtPct, healthClass, coverageClass, wmapeClass, biasClass, Sparkline, FULFILLMENT_TARGET_PCT, isLegacyRun, LegacyRunBanner,
 } from './commandCenter'
+import { computeLossAttribution, type LossAttributionDriver } from '@/lib/lossAttribution'
 
 interface BriefingProps {
   run: any | null
   prevRun: any | null
+  runs?: any[]
   recommendations: any[]
   exceptions: any[]
   nodeStates: any[]
@@ -39,11 +41,14 @@ function Delta({ value, suffix = 'pp' }: { value?: number; suffix?: string }) {
   )
 }
 
-function Tile({ label, value, sub, delta, valueClass }: { label: string; value: string; sub?: React.ReactNode; delta?: React.ReactNode; valueClass?: string }) {
+function Tile({ label, value, sub, delta, valueClass, spark }: { label: string; value: string; sub?: React.ReactNode; delta?: React.ReactNode; valueClass?: string; spark?: number[] }) {
   return (
     <Card className="border shadow-none rounded-sm">
       <CardContent className="p-4">
-        <div className="text-[11px] text-muted-foreground mb-1">{label}</div>
+        <div className="flex items-start justify-between gap-2">
+          <div className="text-[11px] text-muted-foreground mb-1">{label}</div>
+          {spark && spark.length >= 2 && <Sparkline values={spark} className="mt-0.5 flex-shrink-0" />}
+        </div>
         <div className={`text-2xl font-semibold leading-tight ${valueClass || ''}`}>{value}</div>
         <div className="flex items-center gap-2 mt-1">{delta}{sub}</div>
       </CardContent>
@@ -51,7 +56,69 @@ function Tile({ label, value, sub, delta, valueClass }: { label: string; value: 
   )
 }
 
-export default function BriefingSection({ run, prevRun, recommendations, exceptions, nodeStates, filters, onNavigate }: BriefingProps) {
+function GroupHeader({ icon: Icon, title, hint, action }: { icon: any; title: string; hint: string; action?: React.ReactNode }) {
+  return (
+    <div className="flex items-center justify-between mb-2">
+      <div className="flex items-center gap-2">
+        <Icon className="w-4 h-4 text-muted-foreground" />
+        <h3 className="text-sm font-semibold">{title}</h3>
+        <span className="text-[11px] text-muted-foreground">· {hint}</span>
+      </div>
+      {action}
+    </div>
+  )
+}
+
+function CoverageTable({ title, rows }: { title: string; rows: any[] }) {
+  const sorted = [...rows].sort((a, b) => (a.norm_coverage_pct ?? 0) - (b.norm_coverage_pct ?? 0))
+  return (
+    <div>
+      <div className="text-[11px] font-medium text-muted-foreground mb-1.5">{title}</div>
+      {sorted.length === 0 ? (
+        <p className="text-xs text-muted-foreground">No rows.</p>
+      ) : (
+        <table className="text-xs w-full">
+          <thead>
+            <tr className="text-muted-foreground border-b border-border">
+              <th className="text-left font-medium py-1.5 pr-3">{title === 'By Zone' ? 'Zone' : 'Cluster'}</th>
+              <th className="text-right font-medium py-1.5 px-3">Norm Cov.</th>
+              <th className="text-right font-medium py-1.5 px-3">SS Cov.</th>
+              <th className="text-right font-medium py-1.5 pl-3">Nodes</th>
+            </tr>
+          </thead>
+          <tbody>
+            {sorted.map(r => (
+              <tr key={r.key} className="border-b border-border/50">
+                <td className="py-1.5 pr-3 font-medium truncate max-w-[10rem]">{r.key}</td>
+                <td className={`text-right py-1.5 px-3 font-medium tabular-nums ${coverageClass(r.norm_coverage_pct ?? 0, 'norm')}`}>{fmtPct(r.norm_coverage_pct, 0)}</td>
+                <td className={`text-right py-1.5 px-3 font-medium tabular-nums ${coverageClass(r.ss_coverage_pct ?? 0, 'ss')}`}>{fmtPct(r.ss_coverage_pct, 0)}</td>
+                <td className="text-right py-1.5 pl-3 text-muted-foreground tabular-nums">{r.node_count ?? '—'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  )
+}
+
+function AwaitingActuals({ onNavigate }: { onNavigate: (s: string) => void }) {
+  return (
+    <Card className="border border-dashed shadow-none rounded-sm">
+      <CardContent className="p-5 flex items-center gap-3">
+        <Target className="w-5 h-5 text-muted-foreground flex-shrink-0" />
+        <div className="text-xs text-muted-foreground">
+          <span className="font-medium text-foreground">Awaiting actuals.</span> Sales fulfillment and forecast accuracy (WMAPE / bias) are post-hoc — they need realized demand.{' '}
+          Upload <span className="font-medium">actuals.csv</span> on <button onClick={() => onNavigate('dashboard')} className="text-primary hover:underline">Data &amp; Run</button> to populate these outcome metrics.
+        </div>
+      </CardContent>
+    </Card>
+  )
+}
+
+export default function BriefingSection({ run, prevRun, runs = [], recommendations, exceptions, nodeStates, filters, onNavigate }: BriefingProps) {
+  // Run-over-run trend series for sparklines: oldest→newest, last ~8 runs (runs come in newest-first).
+  const trend = (field: string) => [...runs].slice(0, 8).map((r: any) => r?.[field]).filter((v: any) => typeof v === 'number' && isFinite(v)).reverse()
   const fRecs = useMemo(() => recommendations.filter(r => matchesFilters(r, filters)), [recommendations, filters])
   const fNodes = useMemo(() => nodeStates.filter(n => matchesFilters(n, filters)), [nodeStates, filters])
   const fExceptions = useMemo(() => exceptions.filter(e => matchesFilters(e, filters)), [exceptions, filters])
@@ -81,13 +148,16 @@ export default function BriefingSection({ run, prevRun, recommendations, excepti
   }, [fRecs, fExceptions])
 
   const zoneTier = run?.zone_rollups?.zone_tier_availability || []
-  const perZone = run?.zone_rollups?.per_zone || []
+  const perZoneCoverage = run?.zone_rollups?.per_zone_coverage || []
+  const perClusterCoverage = run?.zone_rollups?.per_cluster_coverage || []
   const zones: string[] = useMemo(() => Array.from(new Set(zoneTier.map((z: any) => z.zone))).sort() as string[], [zoneTier])
 
   const topExceptions = useMemo(() => {
     const sev = (s: string) => ({ critical: 0, high: 1, medium: 2, low: 3 }[String(s).toLowerCase()] ?? 4)
     return [...fExceptions].sort((a, b) => sev(a.severity) - sev(b.severity)).slice(0, 10)
   }, [fExceptions])
+
+  const lossAttribution = useMemo(() => computeLossAttribution(fNodes, fExceptions), [fNodes, fExceptions])
 
   if (!run) {
     return (
@@ -104,8 +174,17 @@ export default function BriefingSection({ run, prevRun, recommendations, excepti
     )
   }
 
-  const cf = run.cluster_fulfillment_pct ?? 0
-  const zf = run.zonal_fulfillment_pct ?? 0
+  // Inventory-position coverage (network, from run aggregates — nodeStates is a filtered subset).
+  const znc = run.zonal_norm_coverage_pct ?? 0
+  const cnc = run.cluster_norm_coverage_pct ?? 0
+  const zsc = run.zonal_ss_coverage_pct ?? 0
+  const csc = run.cluster_ss_coverage_pct ?? 0
+  // Post-hoc outcomes (only when actuals.csv was uploaded for this run).
+  const hasActuals = !!run.has_actuals
+  const salesCf = run.sales_cluster_fulfillment_pct ?? 0
+  const salesZf = run.sales_zonal_fulfillment_pct ?? 0
+  const wmapeVal = run.wmape_pct ?? 0
+  const biasVal = run.bias_pct ?? 0
 
   const ActionRow = ({ icon: Icon, label, count, screen, tone }: { icon: any; label: string; count: number; screen: string; tone: string }) => (
     <button onClick={() => onNavigate(screen)} className="w-full flex items-center justify-between px-3 py-2.5 hover:bg-muted/50 rounded-sm transition-colors text-left">
@@ -117,27 +196,62 @@ export default function BriefingSection({ run, prevRun, recommendations, excepti
   return (
     <div className="p-6 space-y-5">
       {isLegacyRun(run, nodeStates) && <LegacyRunBanner onNavigate={onNavigate} />}
-      {/* Health tiles */}
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
-        <Tile label="Availability vs Norm" value={fmtPct(avgAvailability)} valueClass={healthClass(avgAvailability)}
-          sub={filtered ? <span className="text-[11px] text-muted-foreground">filtered</span> : undefined} />
-        <Tile label="Critical (below SS)" value={fmtNum(criticalNodes.length)} valueClass={criticalNodes.length > 0 ? 'text-red-600' : ''}
-          sub={<span className="text-[11px] text-muted-foreground">{fmtNum(reorderNodes.length)} replenish · {fmtCurrency(riskValue)} at risk</span>} />
-        <Tile label="Excess Value" value={fmtCurrency(excessValue)}
-          sub={<span className="text-[11px] text-muted-foreground">{excessNodes.length} nodes</span>} />
-        <Tile label="Cluster Fulfillment" value={fmtPct(cf)} valueClass={healthClass(cf)}
-          delta={<Delta value={prevRun ? cf - (prevRun.cluster_fulfillment_pct ?? 0) : undefined} />}
-          sub={<span className="text-[11px] text-muted-foreground">target {FULFILLMENT_TARGET_PCT}%</span>} />
-        <Tile label="Zonal Fulfillment" value={fmtPct(zf)} valueClass={healthClass(zf)}
-          delta={<Delta value={prevRun ? zf - (prevRun.zonal_fulfillment_pct ?? 0) : undefined} />}
-          sub={<span className="text-[11px] text-muted-foreground">target {FULFILLMENT_TARGET_PCT}%</span>} />
+
+      {/* ── Inventory Position (now): coverage vs ROP & safety stock ──────────── */}
+      <div>
+        <GroupHeader icon={Gauge} title="Inventory Position" hint="stock vs ROP & safety stock · network, now" />
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <Tile label="Zonal Norm Coverage" value={fmtPct(znc)} valueClass={coverageClass(znc, 'norm')} spark={trend('zonal_norm_coverage_pct')}
+            delta={<Delta value={prevRun ? znc - (prevRun.zonal_norm_coverage_pct ?? 0) : undefined} />}
+            sub={<span className="text-[11px] text-muted-foreground">vs ROP · zonal pooling</span>} />
+          <Tile label="Cluster Norm Coverage" value={fmtPct(cnc)} valueClass={coverageClass(cnc, 'norm')} spark={trend('cluster_norm_coverage_pct')}
+            delta={<Delta value={prevRun ? cnc - (prevRun.cluster_norm_coverage_pct ?? 0) : undefined} />}
+            sub={<span className="text-[11px] text-muted-foreground">vs ROP · cluster-local</span>} />
+          <Tile label="Zonal SS Coverage" value={fmtPct(zsc)} valueClass={coverageClass(zsc, 'ss')} spark={trend('zonal_ss_coverage_pct')}
+            delta={<Delta value={prevRun ? zsc - (prevRun.zonal_ss_coverage_pct ?? 0) : undefined} />}
+            sub={<span className="text-[11px] text-muted-foreground">vs safety stock</span>} />
+          <Tile label="Cluster SS Coverage" value={fmtPct(csc)} valueClass={coverageClass(csc, 'ss')} spark={trend('cluster_ss_coverage_pct')}
+            delta={<Delta value={prevRun ? csc - (prevRun.cluster_ss_coverage_pct ?? 0) : undefined} />}
+            sub={<span className="text-[11px] text-muted-foreground">vs safety stock</span>} />
+        </div>
+        <div className="grid grid-cols-2 lg:grid-cols-3 gap-3 mt-3">
+          <Tile label="Availability vs Norm" value={fmtPct(avgAvailability)} valueClass={healthClass(avgAvailability)}
+            sub={filtered ? <span className="text-[11px] text-muted-foreground">filtered</span> : <span className="text-[11px] text-muted-foreground">norm-weighted</span>} />
+          <Tile label="Critical (below SS)" value={fmtNum(criticalNodes.length)} valueClass={criticalNodes.length > 0 ? 'text-red-600' : ''}
+            sub={<span className="text-[11px] text-muted-foreground">{fmtNum(reorderNodes.length)} replenish · {fmtCurrency(riskValue)} at risk</span>} />
+          <Tile label="Excess Value" value={fmtCurrency(excessValue)}
+            sub={<span className="text-[11px] text-muted-foreground">{excessNodes.length} nodes</span>} />
+        </div>
       </div>
 
       {run.hierarchy_derived && (
         <div className="flex items-center gap-2 text-[11px] text-amber-600 bg-amber-50 border border-amber-200 rounded-sm px-3 py-1.5">
-          <AlertTriangle className="w-3.5 h-3.5" /> Network hierarchy was partly derived (missing zone/tier/parent in cluster_definition) — fulfillment metrics are best-effort.
+          <AlertTriangle className="w-3.5 h-3.5" /> Network hierarchy was partly derived (missing zone/tier/parent in cluster_definition) — coverage &amp; fulfillment metrics are best-effort.
         </div>
       )}
+
+      {/* ── Outcomes (post-hoc): realized sales fulfillment + forecast accuracy ── */}
+      <div>
+        <GroupHeader icon={Target} title="Outcomes" hint="post-hoc · from realized demand"
+          action={<button onClick={() => onNavigate('accuracy')} className="text-[11px] text-primary hover:underline flex items-center gap-0.5">Forecast Accuracy <ArrowRight className="w-3 h-3" /></button>} />
+        {hasActuals ? (
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <Tile label="Cluster Sales Fulfillment" value={fmtPct(salesCf)} valueClass={healthClass(salesCf)} spark={trend('sales_cluster_fulfillment_pct')}
+              delta={<Delta value={prevRun ? salesCf - (prevRun.sales_cluster_fulfillment_pct ?? 0) : undefined} />}
+              sub={<span className="text-[11px] text-muted-foreground">demand met same-cluster</span>} />
+            <Tile label="Zonal Sales Fulfillment" value={fmtPct(salesZf)} valueClass={healthClass(salesZf)} spark={trend('sales_zonal_fulfillment_pct')}
+              delta={<Delta value={prevRun ? salesZf - (prevRun.sales_zonal_fulfillment_pct ?? 0) : undefined} />}
+              sub={<span className="text-[11px] text-muted-foreground">target {FULFILLMENT_TARGET_PCT}%</span>} />
+            <Tile label="Forecast WMAPE" value={fmtPct(wmapeVal)} valueClass={wmapeClass(wmapeVal)} spark={trend('wmape_pct')}
+              delta={<Delta value={prevRun?.has_actuals ? wmapeVal - (prevRun.wmape_pct ?? 0) : undefined} />}
+              sub={<span className="text-[11px] text-muted-foreground">lower is better</span>} />
+            <Tile label="Forecast Bias" value={`${biasVal > 0 ? '+' : ''}${biasVal.toFixed(1)}%`} valueClass={biasClass(biasVal)} spark={trend('bias_pct')}
+              sub={<span className="text-[11px] text-muted-foreground">{biasVal > 0.5 ? 'over-forecasting' : biasVal < -0.5 ? 'under-forecasting' : 'well-calibrated'}</span>} />
+          </div>
+        ) : (
+          <AwaitingActuals onNavigate={onNavigate} />
+        )}
+      </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
         {/* Action queue */}
@@ -160,52 +274,60 @@ export default function BriefingSection({ run, prevRun, recommendations, excepti
         </Card>
       </div>
 
-      {/* Zone × Tier availability heatmap + per-zone fulfillment */}
+      {/* Inventory coverage by zone & cluster (norm = ROP, and safety stock) */}
       <Card className="border shadow-none rounded-sm">
-        <CardHeader className="pb-2"><CardTitle className="text-sm font-semibold flex items-center gap-2"><Layers className="w-4 h-4" />Availability vs Norm — Zone × Tier</CardTitle></CardHeader>
+        <CardHeader className="pb-2"><CardTitle className="text-sm font-semibold flex items-center gap-2"><Layers className="w-4 h-4" />Inventory Coverage — stock vs ROP &amp; safety stock</CardTitle></CardHeader>
         <CardContent className="p-4 pt-0">
-          {zones.length === 0 ? (
-            <p className="text-xs text-muted-foreground">No zone hierarchy available in this run.</p>
+          {perZoneCoverage.length === 0 && perClusterCoverage.length === 0 ? (
+            <p className="text-xs text-muted-foreground">No coverage rollup in this run — re-run in Data &amp; Run to populate.</p>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="text-xs w-full">
-                <thead>
-                  <tr className="text-muted-foreground border-b border-border">
-                    <th className="text-left font-medium py-1.5 pr-4">Zone</th>
-                    <th className="text-center font-medium py-1.5 px-3">Deep</th>
-                    <th className="text-center font-medium py-1.5 px-3">Forward</th>
-                    <th className="text-right font-medium py-1.5 pl-3">Zonal Fulfillment</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {zones.map(z => {
-                    const deep = zoneTier.find((x: any) => x.zone === z && x.tier === 'deep')
-                    const fwd = zoneTier.find((x: any) => x.zone === z && x.tier === 'forward')
-                    const zoneFill = perZone.find((x: any) => x.zone === z)?.zonal_fulfillment_pct
-                    const cell = (v?: any) => v === undefined ? <span className="text-muted-foreground">—</span> : (
-                      <span className={`inline-block min-w-[3rem] rounded-sm px-2 py-0.5 text-white text-[11px] ${healthBg(v.availability_pct)}`}>{fmtPct(v.availability_pct, 0)}</span>
-                    )
-                    return (
-                      <tr key={z} className="border-b border-border/50">
-                        <td className="py-1.5 pr-4 font-medium">{z}</td>
-                        <td className="text-center py-1.5 px-3">{cell(deep)}</td>
-                        <td className="text-center py-1.5 px-3">{cell(fwd)}</td>
-                        <td className={`text-right py-1.5 pl-3 font-medium ${zoneFill !== undefined ? healthClass(zoneFill) : ''}`}>{fmtPct(zoneFill)}</td>
-                      </tr>
-                    )
-                  })}
-                </tbody>
-              </table>
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+              <CoverageTable title="By Zone" rows={perZoneCoverage} />
+              <CoverageTable title="By Cluster" rows={perClusterCoverage} />
             </div>
+          )}
+          {zones.length > 0 && (
+            <p className="text-[11px] text-muted-foreground mt-3">Norm coverage = stock ÷ ROP (holding norm). Safety-stock coverage = stock ÷ safety stock; below 100% means a node is under its safety floor. Headline tiles pool surplus within the scope (zonal ≥ cluster).</p>
           )}
         </CardContent>
       </Card>
 
-      {/* Loss-attribution placeholder (Phase 1, §7.4) */}
-      <Card className="border shadow-none rounded-sm border-dashed">
-        <CardHeader className="pb-1"><CardTitle className="text-sm font-semibold text-muted-foreground">Loss Attribution — why demand was missed</CardTitle></CardHeader>
+      {/* Loss-attribution waterfall (PRD §7.4) */}
+      <Card className="border shadow-none rounded-sm">
+        <CardHeader className="pb-2">
+          <CardTitle className="text-sm font-semibold flex items-center gap-2">
+            <BarChart2 className="w-4 h-4" />Loss Attribution — why demand was missed
+          </CardTitle>
+        </CardHeader>
         <CardContent className="p-4 pt-0">
-          <p className="text-xs text-muted-foreground">Deterministic RCA waterfall (forecast error / PO delay / vendor unavailable / capacity block / no source) — highest-ROI Phase 1 item (PRD §7.4). Placeholder until the attribution module lands.</p>
+          {lossAttribution.drivers.length === 0 ? (
+            <p className="text-xs text-muted-foreground">{lossAttribution.coverage_note}</p>
+          ) : (
+            <div className="space-y-3">
+              <div className="flex items-center gap-4 text-xs text-muted-foreground mb-1">
+                <span>Total shortfall: <span className="font-medium text-foreground">{fmtNum(lossAttribution.total_miss_qty)} units</span></span>
+                <span>At risk: <span className="font-medium text-foreground">{fmtCurrency(lossAttribution.total_risk_value)}</span></span>
+              </div>
+              <div className="space-y-2">
+                {lossAttribution.drivers.map((d: LossAttributionDriver) => (
+                  <div key={d.type} className="space-y-0.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-medium">{d.label}</span>
+                      <span className="tabular-nums text-muted-foreground">{fmtNum(d.qty_lost)} u · {fmtCurrency(d.value_at_risk)} · {d.affected_sku_nodes} SKU-nodes</span>
+                    </div>
+                    <div className="w-full h-1.5 bg-muted rounded-full overflow-hidden">
+                      <div
+                        className={`h-full rounded-full ${d.type === 'no_feasible_source' ? 'bg-red-500' : d.type === 'vendor_unavailable' ? 'bg-orange-500' : d.type === 'capacity_block' ? 'bg-amber-500' : d.type === 'po_delay' ? 'bg-blue-500' : 'bg-muted-foreground/40'}`}
+                        style={{ width: `${Math.min(100, d.pct_of_miss)}%` }}
+                      />
+                    </div>
+                    <div className="text-[10px] text-muted-foreground text-right">{d.pct_of_miss.toFixed(1)}% of shortfall</div>
+                  </div>
+                ))}
+              </div>
+              <p className="text-[10px] text-muted-foreground border-t border-border pt-2">{lossAttribution.coverage_note}</p>
+            </div>
+          )}
         </CardContent>
       </Card>
 

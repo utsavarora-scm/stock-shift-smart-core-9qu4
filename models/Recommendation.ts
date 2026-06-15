@@ -71,6 +71,9 @@ const RecommendationSchema = new mongoose.Schema({
   reversibility: { type: String, default: '' },
   value: { type: Number, default: 0 },
   auto_execute_eligible: { type: Boolean, default: false },
+  // Learning loop (PRD §7.7): structured reason captured when planner approves or drops.
+  disposition_reason: { type: String, default: '' },
+  disposition_note: { type: String, default: '' },
 })
 
 export default async function getRecommendationModel() {

@@ -11,7 +11,7 @@ import { Separator } from '@/components/ui/separator'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Card, CardContent } from '@/components/ui/card'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { LayoutDashboard, List, History, ChevronLeft, ChevronRight, BarChart3, Table, ArrowLeftRight, FlaskConical, Settings2, Activity, Sunrise, AlertTriangle, PackageX } from 'lucide-react'
+import { LayoutDashboard, List, History, ChevronLeft, ChevronRight, BarChart3, Table, ArrowLeftRight, FlaskConical, Settings2, Activity, Sunrise, AlertTriangle, PackageX, Network, Target } from 'lucide-react'
 import DashboardSection from './sections/DashboardSection'
 import RecommendationsSection from './sections/RecommendationsSection'
 import HistorySection from './sections/HistorySection'
@@ -24,7 +24,9 @@ import ControlTowerSection from './sections/ControlTowerSection'
 import BriefingSection from './sections/BriefingSection'
 import ActionCenterSection from './sections/ActionCenterSection'
 import ExcessRadarSection from './sections/ExcessRadarSection'
-import { GlobalFilterBar, type GlobalFilters, EMPTY_FILTERS, deriveFilterOptions, fmtPct, healthClass, FULFILLMENT_TARGET_PCT } from './sections/commandCenter'
+import NetworkMapSection from './sections/NetworkMapSection'
+import ForecastAccuracySection from './sections/ForecastAccuracySection'
+import { GlobalFilterBar, type GlobalFilters, EMPTY_FILTERS, deriveFilterOptions, fmtPct, healthClass, coverageClass, wmapeClass, FULFILLMENT_TARGET_PCT } from './sections/commandCenter'
 
 const AGENT_1_ID = 'recommendation-reasoning'
 const AGENT_2_ID = 'exception-analysis'
@@ -82,6 +84,8 @@ const NAV_GROUPS = [
     { id: 'briefing', label: 'Briefing', icon: Sunrise },
     { id: 'actions', label: 'Action Center', icon: AlertTriangle },
     { id: 'excess', label: 'Excess Radar', icon: PackageX },
+    { id: 'network', label: 'Network Map', icon: Network },
+    { id: 'accuracy', label: 'Forecast Accuracy', icon: Target },
     { id: 'control', label: 'Control Tower', icon: Activity },
   ] },
   { group: 'Planning', items: [
@@ -98,7 +102,7 @@ const NAV_GROUPS = [
   ] },
 ]
 // Screens that get the persistent metric strip + global filter bar.
-const COMMAND_CENTER_SCREENS = new Set(['briefing', 'actions', 'excess'])
+const COMMAND_CENTER_SCREENS = new Set(['briefing', 'actions', 'excess', 'network', 'accuracy'])
 
 const AGENTS = [
   { id: AGENT_1_ID, name: 'Recommendation Reasoning', purpose: 'Generates business reasoning for transfers' },
@@ -481,17 +485,23 @@ export default function Page() {
                 <div className="h-12 border-b border-border bg-card flex items-center justify-between px-4">
                   <div className="flex items-center gap-4">
                     <h1 className="text-sm font-semibold">Inventory Command Center</h1>
-                    {/* Persistent fulfillment metric strip (PRD §5) — always visible, target-referenced. */}
+                    {/* Persistent metric strip (PRD §5) — position now + outcomes when actuals present. */}
                     {currentRun && (
                       <div className="hidden md:flex items-center gap-4 pl-4 border-l border-border">
                         {[
-                          { label: 'Cluster Fulfillment', v: currentRun.cluster_fulfillment_pct ?? 0 },
-                          { label: 'Zonal Fulfillment', v: currentRun.zonal_fulfillment_pct ?? 0 },
-                        ].map(m => (
+                          { label: 'Norm Cov', v: currentRun.zonal_norm_coverage_pct ?? 0, cls: coverageClass(currentRun.zonal_norm_coverage_pct ?? 0, 'norm') },
+                          { label: 'SS Cov', v: currentRun.zonal_ss_coverage_pct ?? 0, cls: coverageClass(currentRun.zonal_ss_coverage_pct ?? 0, 'ss') },
+                          ...(currentRun.has_actuals ? [
+                            { label: 'Sales Fulfil', v: currentRun.sales_zonal_fulfillment_pct ?? 0, cls: healthClass(currentRun.sales_zonal_fulfillment_pct ?? 0), suffix: `/ ${FULFILLMENT_TARGET_PCT}%` },
+                            { label: 'WMAPE', v: currentRun.wmape_pct ?? 0, cls: wmapeClass(currentRun.wmape_pct ?? 0) },
+                          ] : [
+                            { label: 'Zonal Fulfil (proj)', v: currentRun.zonal_fulfillment_pct ?? 0, cls: healthClass(currentRun.zonal_fulfillment_pct ?? 0), suffix: `/ ${FULFILLMENT_TARGET_PCT}%` },
+                          ]),
+                        ].map((m: any) => (
                           <div key={m.label} className="flex items-center gap-1.5">
                             <span className="text-[10px] text-muted-foreground">{m.label}</span>
-                            <span className={`text-xs font-semibold ${healthClass(m.v)}`}>{fmtPct(m.v)}</span>
-                            <span className="text-[10px] text-muted-foreground/70">/ {FULFILLMENT_TARGET_PCT}%</span>
+                            <span className={`text-xs font-semibold ${m.cls}`}>{fmtPct(m.v)}</span>
+                            {m.suffix && <span className="text-[10px] text-muted-foreground/70">{m.suffix}</span>}
                           </div>
                         ))}
                       </div>
@@ -529,7 +539,7 @@ export default function Page() {
                 )}
                 <ScrollArea className="flex-1">
                   {screen === 'briefing' && (
-                    <BriefingSection run={currentRun} prevRun={prevRun} recommendations={recommendations} exceptions={exceptions} nodeStates={nodeStates} filters={filters} onNavigate={setScreen} />
+                    <BriefingSection run={currentRun} prevRun={prevRun} runs={runs} recommendations={recommendations} exceptions={exceptions} nodeStates={nodeStates} filters={filters} onNavigate={setScreen} />
                   )}
                   {screen === 'actions' && (
                     <ActionCenterSection run={currentRun} nodeStates={nodeStates} recommendations={recommendations} filters={filters} onNavigate={setScreen} />
@@ -569,6 +579,12 @@ export default function Page() {
                   )}
                   {screen === 'control' && (
                     <ControlTowerSection currentRunId={currentRunId} recommendations={recommendations} insights={exceptions} />
+                  )}
+                  {screen === 'network' && (
+                    <NetworkMapSection run={currentRun} nodeStates={nodeStates} recommendations={recommendations} filters={filters} onNavigate={setScreen} />
+                  )}
+                  {screen === 'accuracy' && (
+                    <ForecastAccuracySection run={currentRun} runs={runs} filters={filters} onNavigate={setScreen} />
                   )}
                   {screen === 'visualizations' && (
                     <VisualizationsSection recommendations={recommendations} exceptions={exceptions} />

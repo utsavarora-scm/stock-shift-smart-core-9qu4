@@ -145,6 +145,59 @@ export function confidenceClass(c?: number): string {
 export const FULFILLMENT_TARGET_PCT = 95
 
 /**
+ * Color for an inventory-coverage percentage. Norm coverage targets ~100% (at ROP); safety-stock
+ * coverage below 100% means the node is below its safety floor (critical).
+ */
+export function coverageClass(pct: number, kind: 'norm' | 'ss' = 'norm'): string {
+  if (kind === 'ss') {
+    if (pct >= 100) return 'text-emerald-600'
+    if (pct >= 85) return 'text-amber-600'
+    return 'text-red-600'
+  }
+  if (pct >= 95) return 'text-emerald-600'
+  if (pct >= 80) return 'text-amber-600'
+  return 'text-red-600'
+}
+
+/** WMAPE color (lower is better). */
+export function wmapeClass(pct: number): string {
+  if (pct <= 15) return 'text-emerald-600'
+  if (pct <= 30) return 'text-amber-600'
+  return 'text-red-600'
+}
+
+/** Forecast-bias color (closer to zero is better; sign shown separately). */
+export function biasClass(pct: number): string {
+  const a = Math.abs(pct)
+  if (a <= 5) return 'text-emerald-600'
+  if (a <= 15) return 'text-amber-600'
+  return 'text-red-600'
+}
+
+/**
+ * Tiny inline trend sparkline. `values` must be in chronological order (oldest first); the line is
+ * green when the latest value is ≥ the first, red otherwise. Renders a dash when there's <2 points.
+ */
+export function Sparkline({ values, width = 64, height = 18, className }: { values: number[]; width?: number; height?: number; className?: string }) {
+  const pts = (values || []).filter(v => typeof v === 'number' && isFinite(v))
+  if (pts.length < 2) return <span className="text-[10px] text-muted-foreground">—</span>
+  const min = Math.min(...pts), max = Math.max(...pts)
+  const range = max - min || 1
+  const stepX = pts.length > 1 ? width / (pts.length - 1) : width
+  const coords = pts.map((v, i) => `${(i * stepX).toFixed(1)},${(height - ((v - min) / range) * height).toFixed(1)}`)
+  const up = pts[pts.length - 1] >= pts[0]
+  const stroke = up ? '#10b981' : '#ef4444'
+  const lastX = ((pts.length - 1) * stepX).toFixed(1)
+  const lastY = (height - ((pts[pts.length - 1] - min) / range) * height).toFixed(1)
+  return (
+    <svg width={width} height={height} className={className} aria-hidden>
+      <polyline points={coords.join(' ')} fill="none" stroke={stroke} strokeWidth={1.5} strokeLinejoin="round" strokeLinecap="round" />
+      <circle cx={lastX} cy={lastY} r={1.8} fill={stroke} />
+    </svg>
+  )
+}
+
+/**
  * A run predates the current engine if its NodeState rows lack the action fields / use the old
  * position enum (PRD §4 back-compat). The command-center screens can't classify those rows.
  */

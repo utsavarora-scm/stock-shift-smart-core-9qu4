@@ -34,6 +34,14 @@ type Status = 'pending' | 'approved' | 'dropped' | 'staged'
 
 const ROW_CAP = 300
 
+function recLeadTimeDays(rec: any): number | undefined {
+  if (!rec?.dispatch_date || !rec?.arrival_date) return undefined
+  const dispatch = new Date(rec.dispatch_date).getTime()
+  const arrival = new Date(rec.arrival_date).getTime()
+  if (!Number.isFinite(dispatch) || !Number.isFinite(arrival)) return undefined
+  return Math.max(1, Math.round((arrival - dispatch) / 86400000))
+}
+
 const ACTION_META: Record<ActionType, { label: string; icon: any; tone: string }> = {
   schedule_appointment: { label: 'Schedule appointment', icon: Calendar, tone: 'text-blue-600' },
   transfer: { label: 'Transfer', icon: ArrowLeftRight, tone: 'text-primary' },
@@ -63,6 +71,7 @@ export default function ActionCenterSection({ run, nodeStates, recommendations, 
   const [approved, setApproved] = useState<Set<string>>(new Set())
   const [dropped, setDropped] = useState<Set<string>>(new Set())
   const [workflow, setWorkflow] = useState<Mode | null>(null)
+  const [reasonModal, setReasonModal] = useState<{ id: string; recId?: string; disposition: 'approve' | 'drop' } | null>(null)
   // Smart filters
   const [fBand, setFBand] = useState<'all' | NodePosition>('all')
   const [fAction, setFAction] = useState<'all' | ActionType>('all')
@@ -83,13 +92,23 @@ export default function ActionCenterSection({ run, nodeStates, recommendations, 
     .filter(n => matchesFilters(n, filters))
     .map(n => {
       const rec = recByKey.get(`${n.node_id}__${n.sku}`)
+      const linkedTransfer = Boolean(rec)
+      const transferLt = recLeadTimeDays(rec) ?? n.transfer_lt
+      const transferCostPerUnit = rec?.lane_cost_per_unit ?? n.transfer_cost_per_unit
       const a = planAction({
         band: n.position, effectiveStock: n.current_stock, ssUnits: n.safety_stock_units, normUnits: n.norm_units,
         normDoh: n.norm_doh, avgDailyDemand: n.avg_daily_demand, nationalSufficient: n.national_sufficient,
-        openPoQty: n.open_po_qty, viableTransfer: n.viable_transfer ?? !!rec, reviewFreqDays: reviewFreq,
-        transferCostPerUnit: n.transfer_cost_per_unit, marginPerUnit: n.margin_per_unit, vendorLeadDays: n.vendor_lead_days, transferLt: n.transfer_lt,
+        openPoQty: n.open_po_qty, viableTransfer: Boolean(n.viable_transfer) || linkedTransfer, reviewFreqDays: reviewFreq,
+        transferCostPerUnit, marginPerUnit: n.margin_per_unit, vendorLeadDays: n.vendor_lead_days, transferLt,
       })
-      return { n, rec, a, id: n._id || `${n.node_id}-${n.sku}`, conf: rec?.confidence as number | undefined }
+      const action = linkedTransfer && a.action === 'transfer'
+        ? {
+            ...a,
+            qty: Number(rec.transfer_qty || a.qty),
+            rationale: `${a.rationale} Linked transfer recommendation: ${rec.source_node_name || rec.source_node} -> ${rec.dest_node_name || rec.dest_node}, ${fmtNum(rec.transfer_qty)}u arriving ${rec.arrival_date}.`,
+          }
+        : a
+      return { n, rec, a: action, id: n._id || `${n.node_id}-${n.sku}`, conf: rec?.confidence as number | undefined }
     })
     .filter(r => r.a.action !== 'none'), [nodeStates, recByKey, filters, reviewFreq])
 
@@ -158,12 +177,12 @@ export default function ActionCenterSection({ run, nodeStates, recommendations, 
     return <span className={`inline-flex items-center gap-1 ${meta.tone}`}><Icon className="w-3.5 h-3.5" />{meta.label}{q ? ` ${q}` : ''}{a.requiresApproval && <Badge variant="outline" className="ml-1 text-[9px] border-red-300 text-red-600">approve</Badge>}</span>
   }
 
-  const StatusCell = ({ id }: { id: string }) => {
+  const StatusCell = ({ id, recId }: { id: string; recId?: string }) => {
     const st = statusOf(id)
     if (st === 'pending') return (
       <div className="flex items-center gap-1">
-        <Button size="sm" className="h-6 rounded-sm text-[11px] bg-emerald-600 hover:bg-emerald-700 text-white px-2" onClick={() => { dropped.has(id) && toggle(dropped, id, setDropped); toggle(approved, id, setApproved) }}><Check className="w-3 h-3 mr-0.5" />Approve</Button>
-        <Button size="sm" variant="outline" className="h-6 rounded-sm text-[11px] border-red-300 text-red-600 hover:bg-red-50 px-2" onClick={() => toggle(dropped, id, setDropped)}><X className="w-3 h-3 mr-0.5" />Drop</Button>
+        <Button size="sm" className="h-6 rounded-sm text-[11px] bg-emerald-600 hover:bg-emerald-700 text-white px-2" onClick={() => setReasonModal({ id, recId, disposition: 'approve' })}><Check className="w-3 h-3 mr-0.5" />Approve</Button>
+        <Button size="sm" variant="outline" className="h-6 rounded-sm text-[11px] border-red-300 text-red-600 hover:bg-red-50 px-2" onClick={() => setReasonModal({ id, recId, disposition: 'drop' })}><X className="w-3 h-3 mr-0.5" />Drop</Button>
       </div>
     )
     const cls = st === 'approved' ? 'border-emerald-300 text-emerald-700 bg-emerald-50' : st === 'staged' ? 'border-primary/40 text-primary bg-primary/5' : 'border-muted text-muted-foreground'
@@ -274,7 +293,7 @@ export default function ActionCenterSection({ run, nodeStates, recommendations, 
                       <td className="py-2 px-2"><ActionCell a={a} /></td>
                       <td className="py-2 px-2 text-right tabular-nums">{fmtCurrency(n.risk_value)}</td>
                       <td className={`py-2 px-2 text-right tabular-nums ${confidenceClass(conf)}`}>{conf !== undefined ? fmtPct(conf * 100, 0) : '—'}</td>
-                      <td className="py-2 px-3"><StatusCell id={id} /></td>
+                      <td className="py-2 px-3"><StatusCell id={id} recId={rec?._id} /></td>
                     </tr>
                     {open && <tr className="bg-muted/20 border-b border-border/50"><td colSpan={11} className="px-6 py-3">
                       <p className="text-xs mb-2"><span className="font-medium">Recommended:</span> {a.rationale}</p>
@@ -296,7 +315,87 @@ export default function ActionCenterSection({ run, nodeStates, recommendations, 
         staged={staged} approved={approved} dropped={dropped}
         onStage={(ids) => addAll(ids, staged, setStaged)} onApprove={(ids) => { removeAll(ids, dropped, setDropped); addAll(ids, approved, setApproved) }} onDrop={(ids) => addAll(ids, dropped, setDropped)}
       />
+
+      {/* Override reason picker */}
+      <ReasonModal
+        modal={reasonModal}
+        onConfirm={(reason, note) => {
+          if (!reasonModal) return
+          const { id, recId, disposition } = reasonModal
+          if (disposition === 'approve') {
+            dropped.has(id) && toggle(dropped, id, setDropped)
+            toggle(approved, id, setApproved)
+          } else {
+            toggle(dropped, id, setDropped)
+          }
+          if (recId) {
+            fetch('/api/recommendations', {
+              method: 'PUT', headers: { 'Content-Type': 'application/json' }, credentials: 'include',
+              body: JSON.stringify({ id: recId, status: disposition === 'approve' ? 'approved' : 'rejected', disposition_reason: reason, disposition_note: note }),
+            }).catch(() => {})
+          }
+          setReasonModal(null)
+        }}
+        onCancel={() => setReasonModal(null)}
+      />
     </div>
+  )
+}
+
+const APPROVE_REASONS = [
+  { value: 'agree_with_recommendation', label: 'Agree with recommendation' },
+  { value: 'cost_acceptable', label: 'Cost is acceptable' },
+  { value: 'priority_override', label: 'Overriding for priority' },
+]
+const DROP_REASONS = [
+  { value: 'cost_too_high', label: 'Transfer cost too high' },
+  { value: 'not_feasible', label: 'Not operationally feasible' },
+  { value: 'situation_resolved', label: 'Stock situation already resolved' },
+  { value: 'data_incorrect', label: 'Input data is incorrect' },
+  { value: 'will_handle_manually', label: 'Will handle manually' },
+]
+
+function ReasonModal({ modal, onConfirm, onCancel }: {
+  modal: { id: string; recId?: string; disposition: 'approve' | 'drop' } | null
+  onConfirm: (reason: string, note: string) => void
+  onCancel: () => void
+}) {
+  const [reason, setReason] = React.useState('')
+  const [note, setNote] = React.useState('')
+  React.useEffect(() => { if (modal) { setReason(''); setNote('') } }, [modal])
+  if (!modal) return null
+  const options = modal.disposition === 'approve' ? APPROVE_REASONS : DROP_REASONS
+  const title = modal.disposition === 'approve' ? 'Why are you approving?' : 'Why are you dropping?'
+  return (
+    <Dialog open={!!modal} onOpenChange={(o) => !o && onCancel()}>
+      <DialogContent className="max-w-sm">
+        <DialogHeader>
+          <DialogTitle className="text-sm">{title}</DialogTitle>
+          <DialogDescription className="text-xs">Optional — captures context for the learning loop (PRD §7.7).</DialogDescription>
+        </DialogHeader>
+        <div className="space-y-2">
+          {options.map(o => (
+            <label key={o.value} className="flex items-center gap-2 text-xs cursor-pointer hover:bg-muted/40 rounded-sm px-2 py-1.5">
+              <input type="radio" name="reason" value={o.value} checked={reason === o.value} onChange={() => setReason(o.value)} className="accent-primary" />
+              {o.label}
+            </label>
+          ))}
+          <textarea
+            placeholder="Additional note (optional)"
+            value={note}
+            onChange={e => setNote(e.target.value)}
+            rows={2}
+            className="w-full text-xs border border-border rounded-sm px-2 py-1.5 resize-none focus:outline-none focus:ring-1 focus:ring-primary"
+          />
+        </div>
+        <DialogFooter className="gap-2">
+          <Button size="sm" variant="outline" className="rounded-sm" onClick={onCancel}>Cancel</Button>
+          <Button size="sm" className={`rounded-sm ${modal.disposition === 'approve' ? 'bg-emerald-600 hover:bg-emerald-700 text-white' : 'border-red-300 text-red-600'}`} variant={modal.disposition === 'drop' ? 'outline' : 'default'} onClick={() => onConfirm(reason, note)}>
+            {modal.disposition === 'approve' ? <><Check className="w-3 h-3 mr-1" />Approve</> : <><X className="w-3 h-3 mr-1" />Drop</>}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   )
 }
 
@@ -357,4 +456,3 @@ function WorkflowDialog({ mode, onClose, rows, staged, approved, dropped, onStag
     </Dialog>
   )
 }
-

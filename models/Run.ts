@@ -24,6 +24,8 @@ const RunSchema = new mongoose.Schema({
   transfer_cost: { type: Number, default: 0 },
   net_benefit: { type: Number, default: 0 },
   // Command-center aggregates (PRD §4.6) — let the Briefing load from the last run offline.
+  // NOTE: cluster/zonal_fulfillment_pct here are PROJECTED (from forecast). Realized (post-hoc)
+  // fulfillment is sales_* below, populated only when actuals.csv is present.
   cluster_fulfillment_pct: { type: Number, default: 0 },
   zonal_fulfillment_pct: { type: Number, default: 0 },
   availability_pct: { type: Number, default: 0 },
@@ -33,6 +35,17 @@ const RunSchema = new mongoose.Schema({
   hierarchy_derived: { type: Boolean, default: false },
   zone_rollups: { type: mongoose.Schema.Types.Mixed, default: {} },
   prev_run_id: { type: String, default: '' },
+  // ── Inventory-position coverage (PRD §7.9) — sparkline trend source.
+  zonal_norm_coverage_pct: { type: Number, default: 0 },
+  cluster_norm_coverage_pct: { type: Number, default: 0 },
+  zonal_ss_coverage_pct: { type: Number, default: 0 },
+  cluster_ss_coverage_pct: { type: Number, default: 0 },
+  // ── Outcomes (post-hoc, from actuals.csv) — null/0 until actuals provided.
+  has_actuals: { type: Boolean, default: false },
+  sales_cluster_fulfillment_pct: { type: Number, default: 0 },
+  sales_zonal_fulfillment_pct: { type: Number, default: 0 },
+  wmape_pct: { type: Number, default: 0 },
+  bias_pct: { type: Number, default: 0 },
 })
 
 export default async function getRunModel() {

@@ -3,6 +3,8 @@ export interface InventoryRow { node_id: string; sku: string; current_stock: str
 export interface NormRow      { node_id: string; sku: string; min_doh: string }
 export interface ForecastRow  { node_id: string; sku: string; date: string; forecast_qty: string }
 export interface LeadTimeRow  { source_node_id: string; dest_node_id: string; lead_time_days: string }
+/** Realized demand (actual sales) per (node, sku, date) — optional advanced input enabling post-hoc fulfillment + WMAPE/bias. */
+export interface ActualsRow   { node_id: string; sku: string; date: string; actual_qty: string }
 
 export interface ParsedInputs {
   clusters: ClusterRow[]
@@ -126,6 +128,7 @@ export interface AdvancedRawInputs {
   sku_master?: SkuMasterRow[]
   safety_stock?: SafetyStockRow[]
   open_pos?: OpenPoRow[]
+  actuals?: ActualsRow[]
 }
 
 export type ValidationLevel = 'error' | 'warning' | 'insight'
@@ -215,6 +218,13 @@ export interface NormalizedOpenPo {
   status: string
 }
 
+export interface NormalizedActual {
+  node_id: string
+  sku: string
+  date: string
+  actual_qty: number
+}
+
 export interface NormalizedSkuMaster {
   sku: string
   bu?: string
@@ -266,6 +276,8 @@ export interface PlanningInputV2 {
   sku_master: NormalizedSkuMaster[]
   safety_stock: NormalizedSafetyStock[]
   open_pos: NormalizedOpenPo[]
+  /** Realized demand per (node, sku, date) — empty when actuals.csv is absent. */
+  actuals: NormalizedActual[]
   /** SKU-nodes whose demand signal is censored/untrustworthy (lost-sales or missing-SOH). */
   data_quality_flags: DataQualityFlag[]
   validation_issues: ValidationIssue[]
@@ -498,7 +510,58 @@ export interface FulfillmentResult {
   per_zone: Array<{ zone: string; demand: number; zone_filled: number; zonal_fulfillment_pct: number }>
   // Zone × tier availability rollup for the Briefing heatmap.
   zone_tier_availability: Array<{ zone: string; tier: NetworkTier; availability_pct: number; node_count: number }>
+  // Inventory-position coverage (PRD §7.9): stock vs norm (ROP) and vs safety stock, uncapped.
+  zonal_norm_coverage_pct: number
+  cluster_norm_coverage_pct: number
+  zonal_ss_coverage_pct: number
+  cluster_ss_coverage_pct: number
+  per_zone_coverage: CoverageRow[]
+  per_cluster_coverage: CoverageRow[]
   hierarchy_derived: boolean
+}
+
+/** Per-group inventory-position coverage (zone or cluster scope). */
+export interface CoverageRow {
+  key: string
+  zone?: string
+  stock: number
+  norm_units: number
+  ss_units: number
+  norm_coverage_pct: number
+  ss_coverage_pct: number
+  node_count: number
+}
+
+/** Post-hoc fulfillment computed from realized (actual) demand through the zone/cluster waterfall. */
+export interface SalesFulfillmentResult {
+  cluster_fulfillment_pct: number
+  zonal_fulfillment_pct: number
+  per_cluster: Array<{ cluster_id: string; zone?: string; demand: number; cluster_filled: number; zone_filled: number; cluster_fulfillment_pct: number; zonal_fulfillment_pct: number }>
+  per_zone: Array<{ zone: string; demand: number; zone_filled: number; zonal_fulfillment_pct: number }>
+  total_actual_demand: number
+}
+
+/** One forecast-vs-actual accuracy row at a chosen grain (zone / category / sku). */
+export interface AccuracyBreakdownRow {
+  key: string
+  forecast_qty: number
+  actual_qty: number
+  abs_error: number
+  wmape_pct: number
+  bias_pct: number
+}
+
+/** Forecast-accuracy result (PRD §7.2/§7.7): network WMAPE/bias + drill-downs. */
+export interface ForecastAccuracyResult {
+  wmape_pct: number
+  bias_pct: number
+  total_forecast_qty: number
+  total_actual_qty: number
+  matched_node_sku_count: number
+  date_window: { start?: string; end?: string }
+  by_zone: AccuracyBreakdownRow[]
+  by_category: AccuracyBreakdownRow[]
+  by_sku: AccuracyBreakdownRow[]
 }
 
 export type InsightType =

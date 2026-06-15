@@ -69,6 +69,46 @@ export function availabilityPct(stock: number, avgDailyDemand: number, normDoh: 
   return Math.min(100, Math.max(0, (stock / target) * 100))
 }
 
+/**
+ * Norm coverage = stock vs the holding-norm target (ROP = norm), as a percentage.
+ * Unlike availabilityPct this is UNCAPPED so over-coverage (>100%) is visible. 100% = at norm.
+ */
+export function normCoverage(stock: number, normTargetUnits: number): number {
+  if (normTargetUnits <= 0) return 100
+  return Math.max(0, (stock / normTargetUnits) * 100)
+}
+
+/**
+ * Safety-stock coverage = stock vs the safety-stock floor, as a percentage (uncapped).
+ * <100% means the node is below safety stock (critical). 100% = exactly at SS.
+ */
+export function ssCoverage(stock: number, ssUnits: number): number {
+  if (ssUnits <= 0) return 100
+  return Math.max(0, (stock / ssUnits) * 100)
+}
+
+/**
+ * Weighted Mean Absolute Percentage Error over forecast-vs-actual pairs (PRD §7.2/§7.7):
+ * WMAPE = Σ|actual − forecast| / Σactual × 100. Returns 0 when there is no realized demand.
+ */
+export function wmape(pairs: Array<{ forecast: number; actual: number }>): number {
+  let absErr = 0, totalActual = 0
+  for (const p of pairs) { absErr += Math.abs(p.actual - p.forecast); totalActual += p.actual }
+  if (totalActual <= 0) return 0
+  return (absErr / totalActual) * 100
+}
+
+/**
+ * Forecast bias = Σ(forecast − actual) / Σactual × 100. Positive = over-forecasting,
+ * negative = under-forecasting. Returns 0 when there is no realized demand.
+ */
+export function bias(pairs: Array<{ forecast: number; actual: number }>): number {
+  let signedErr = 0, totalActual = 0
+  for (const p of pairs) { signedErr += p.forecast - p.actual; totalActual += p.actual }
+  if (totalActual <= 0) return 0
+  return (signedErr / totalActual) * 100
+}
+
 /** Capital tied up in overstock. */
 export function excessValue(surplus: number, asp?: number): number {
   if (asp === undefined || surplus <= 0) return 0

@@ -104,6 +104,15 @@ export const V2_CSV_TEMPLATES: CsvTemplate[] = [
       ['pln_abc123', 'TR-9002', '2026-05-07', '2026-05-09', '75', '75', 'false', 'false', '5', '15000', 'Arrived on time'],
     ],
   },
+  {
+    name: 'Actuals',
+    filename: 'actuals.csv',
+    headers: ['node_id', 'sku', 'date', 'actual_qty'],
+    sampleRows: [
+      ['N001', 'SKU-A100', '2026-06-15', '92'],
+      ['N002', 'SKU-A100', '2026-06-15', '70'],
+    ],
+  },
 ]
 
 export const V2_INPUT_GUIDE = `# V2 Advanced Input Upload Guide
@@ -254,6 +263,18 @@ Required column when uploaded: plan_line_uid.
 Optional columns: external_transfer_id, actual_dispatch_date, actual_arrival_date, executed_qty, received_qty, dest_stockout_flag, source_stockout_flag, excess_qty_after_7d, actual_gmv_protected, notes.
 
 plan_line_uid links outcomes back to selected optimized plan lines. If it cannot be found, the row is accepted as an unmatched outcome but does not update plan-line execution metrics.
+
+## actuals.csv
+
+Realized demand (actual sales) per node, sku, and date. Optional — when provided, it unlocks the post-hoc Sales Fulfillment metric (actual demand met from the same zone/cluster) and the Forecast Accuracy screen (WMAPE and bias).
+
+Required columns when uploaded: node_id, sku, date, actual_qty.
+
+Fallbacks:
+
+- Rows missing node_id, sku, date, or a numeric actual_qty are skipped with an error.
+- WMAPE and bias are computed only over the (node, sku, date) window present in this file; forecast rows outside that window are ignored for accuracy.
+- If the file is absent, all outcome metrics show an "awaiting actuals" state; inventory-position metrics (norm/safety-stock coverage) are unaffected.
 `
 
 function csvEscape(value: string): string {

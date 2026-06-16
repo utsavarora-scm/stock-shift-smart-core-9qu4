@@ -211,7 +211,7 @@ export function LegacyRunBanner({ onNavigate }: { onNavigate?: (screen: string) 
   return (
     <div className="flex items-center gap-2 text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-sm px-3 py-2">
       <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
-      <span>This run predates the current planning engine, so it can't be classified into bands/actions.{' '}
+      <span>This run predates the current planning engine, so it can&apos;t be classified into bands/actions.{' '}
         {onNavigate ? <button onClick={() => onNavigate('dashboard')} className="underline font-medium">Re-run in Data &amp; Run</button> : 'Re-run in Data & Run'} to populate the command center.</span>
     </div>
   )

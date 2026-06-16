@@ -7,19 +7,22 @@
  * rollup (computed in lib/forecastAccuracy.ts); this screen only presents them.
  */
 
-import React, { useMemo, useState } from 'react'
+import React, { useMemo, useState, useEffect } from 'react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
-import { Target, ArrowRight, Boxes, TrendingUp, TrendingDown, Minus } from 'lucide-react'
+import { Target, ArrowRight, Boxes, TrendingUp, TrendingDown, Minus, Sparkles, Loader2 } from 'lucide-react'
 import {
   type GlobalFilters, fmtPct, fmtNum, healthClass, wmapeClass, biasClass, Sparkline,
 } from './commandCenter'
+import { explainForecastAccuracy, type ForecastDiagnostics } from '@/lib/agenticHelpers'
 
 interface ForecastAccuracyProps {
   run: any | null
   runs?: any[]
+  nodeStates?: any[]
   filters: GlobalFilters
   onNavigate: (screen: string) => void
+  model?: string
 }
 
 type Grain = 'by_zone' | 'by_category' | 'by_sku'
@@ -48,8 +51,22 @@ function GapBadge({ projected, realized }: { projected: number; realized: number
   return <span className={`inline-flex items-center gap-0.5 text-[11px] ${up ? 'text-emerald-600' : 'text-red-600'}`}><Icon className="w-3 h-3" />{up ? '+' : ''}{gap.toFixed(1)}pp vs projected</span>
 }
 
-export default function ForecastAccuracySection({ run, runs = [], filters, onNavigate }: ForecastAccuracyProps) {
+export default function ForecastAccuracySection({ run, runs = [], nodeStates = [], filters, onNavigate, model }: ForecastAccuracyProps) {
   const [grain, setGrain] = useState<Grain>('by_zone')
+  const [diagnostics, setDiagnostics] = useState<ForecastDiagnostics | null>(null)
+  const [diagnosticsLoading, setDiagnosticsLoading] = useState(false)
+
+  const handleDiagnose = async () => {
+    const accuracy = run?.zone_rollups?.accuracy
+    if (!accuracy || diagnosticsLoading) return
+    setDiagnosticsLoading(true)
+    const result = await explainForecastAccuracy(accuracy, nodeStates, { model })
+    if (result) setDiagnostics(result)
+    setDiagnosticsLoading(false)
+  }
+
+  // Reset diagnostics when the run changes.
+  useEffect(() => { setDiagnostics(null) }, [run?._id])
 
   // WMAPE/bias trend over runs that actually have actuals (oldest→newest, last 8).
   const trend = (field: string) => [...runs].filter((r: any) => r?.has_actuals).slice(0, 8).map((r: any) => r?.[field]).filter((v: any) => typeof v === 'number' && isFinite(v)).reverse()
@@ -117,6 +134,13 @@ export default function ForecastAccuracySection({ run, runs = [], filters, onNav
             {fmtNum(accuracy.matched_node_sku_count)} node-SKUs · {fmtNum(accuracy.total_actual_qty)} units realized
           </p>
         </div>
+        <button
+          onClick={handleDiagnose}
+          disabled={diagnosticsLoading}
+          className="inline-flex items-center gap-1 text-[10px] text-primary hover:underline disabled:opacity-50"
+        >
+          {diagnosticsLoading ? <><Loader2 className="w-3 h-3 animate-spin" />Diagnosing...</> : <><Sparkles className="w-3 h-3" />Diagnose</>}
+        </button>
       </div>
 
       {/* Headline accuracy */}
@@ -128,6 +152,62 @@ export default function ForecastAccuracySection({ run, runs = [], filters, onNav
         <Tile label="Forecast units" value={fmtNum(accuracy.total_forecast_qty)} sub="over the matched window" />
         <Tile label="Actual units" value={fmtNum(accuracy.total_actual_qty)} sub="realized demand" />
       </div>
+
+      {/* LLM diagnostic commentary */}
+      {diagnostics && (
+        <Card className="border shadow-none rounded-sm">
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm font-semibold flex items-center gap-2"><Sparkles className="w-4 h-4" />Diagnostic Commentary</CardTitle>
+          </CardHeader>
+          <CardContent className="p-4 pt-0 space-y-3">
+            <p className="text-xs leading-relaxed">{diagnostics.summary}</p>
+            {diagnostics.findings.length > 0 && (
+              <div className="space-y-1.5">
+                <p className="text-[10px] font-medium text-muted-foreground">Findings</p>
+                {diagnostics.findings.map((f, i) => (
+                  <div key={i} className="border rounded-sm bg-muted/30 p-2 text-xs">
+                    <div className="flex items-center gap-2">
+                      <span className="font-medium capitalize">{f.dimension}</span>
+                      <span className="text-[10px] text-muted-foreground">({f.likely_cause.replace(/_/g, ' ')})</span>
+                    </div>
+                    <p className="mt-0.5">{f.finding}</p>
+                    <p className="text-[10px] text-muted-foreground mt-0.5"><span className="font-medium">Action:</span> {f.recommended_action}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+            {diagnostics.watch_list.length > 0 && (
+              <div className="space-y-1.5">
+                <p className="text-[10px] font-medium text-muted-foreground">Watch list</p>
+                <div className="overflow-auto">
+                  <table className="text-[11px] w-full">
+                    <thead>
+                      <tr className="text-muted-foreground border-b border-border">
+                        <th className="text-left font-medium py-1 px-2">Dimension</th>
+                        <th className="text-left font-medium py-1 px-2">Key</th>
+                        <th className="text-right font-medium py-1 px-2">WMAPE</th>
+                        <th className="text-right font-medium py-1 px-2">Bias</th>
+                        <th className="text-left font-medium py-1 px-2">Why</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {diagnostics.watch_list.map((w, i) => (
+                        <tr key={i} className="border-b border-border/50">
+                          <td className="py-1 px-2 capitalize">{w.dimension}</td>
+                          <td className="py-1 px-2">{w.key}</td>
+                          <td className="text-right py-1 px-2 tabular-nums">{fmtPct(w.wmape_pct, 0)}</td>
+                          <td className="text-right py-1 px-2 tabular-nums">{w.bias_pct > 0 ? '+' : ''}{fmtPct(w.bias_pct, 0)}</td>
+                          <td className="py-1 px-2 text-muted-foreground">{w.rationale}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       {/* Projected vs realized fulfillment */}
       <Card className="border shadow-none rounded-sm">

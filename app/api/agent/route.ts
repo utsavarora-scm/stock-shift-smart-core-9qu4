@@ -49,6 +49,81 @@ const EXCEPTION_SYSTEM_PROMPT =
 
 const WHY_NOT_SCHEMA = '{"explanations":[{"node_id":"N02","node_name":"Delhi DC","rejection_reason":"worse_lead_time","explanation":"1-2 sentences with numbers."}]}'
 
+const EXCEPTION_SUGGESTED_ACTION_SCHEMA = '{"suggested_action":"Trigger emergency procurement...","rationale":"1-2 sentences with numbers.","next_steps":["step 1","step 2"]}'
+
+const EXCEPTION_SUGGESTED_ACTION_PROMPT =
+  'You are a senior supply chain operator writing a concise, actionable suggested action for a planning exception.\n' +
+  '\n' +
+  'Your task: Given an exception (type, SKU, node, severity, description) and the surrounding network context, produce a tailored suggested action.\n' +
+  '\n' +
+  'CRITICAL RULES:\n' +
+  '1. Respond ONLY with a valid JSON object. No markdown, no explanations, no text outside the JSON.\n' +
+  '2. Use this EXACT structure: ' + EXCEPTION_SUGGESTED_ACTION_SCHEMA + '\n' +
+  '3. suggested_action must be one concrete sentence a planner can execute.\n' +
+  '4. rationale must be 1-2 sentences and reference specific numbers from the input (stock, forecast, DOH, surplus).\n' +
+  '5. next_steps must be 1-3 short bullets.\n' +
+  '6. If the input is insufficient, set suggested_action to "Review inputs and confirm exception validity." and explain why.'
+
+const LOSS_ATTRIBUTION_SCHEMA = '{"summary":"1-paragraph narrative.","drivers":[{"cause":"no_feasible_source","probability":0.6,"affected_units":120,"description":"..."}],"ranked_fixes":[{"action":"...","expected_impact":"medium","rationale":"..."}]}'
+
+const LOSS_ATTRIBUTION_PROMPT =
+  'You are a senior supply chain analyst performing root-cause attribution for missed demand.\n' +
+  '\n' +
+  'Your task: Given deterministic loss-attribution buckets and the underlying node-state/exception data, produce a probabilistic, multi-driver narrative that explains why demand was missed and what to do about it.\n' +
+  '\n' +
+  'CRITICAL RULES:\n' +
+  '1. Respond ONLY with a valid JSON object. No markdown, no explanations, no text outside the JSON.\n' +
+  '2. Use this EXACT structure: ' + LOSS_ATTRIBUTION_SCHEMA + '\n' +
+  '3. drivers must sum to approximately 100% probability of the total shortfall. Each driver should correspond to one or more deterministic buckets.\n' +
+  '4. probabilities are your judgment of share-of-cause, not the bucket percentages verbatim.\n' +
+  '5. ranked_fixes must be ranked by expected impact (high/medium/low) and give a one-sentence rationale.\n' +
+  '6. Do not invent numbers. Use only quantities provided in the input.'
+
+const SENSITIVITY_SCHEMA = '{"narrative":"1-paragraph explanation.","thresholds":[{"variable":"transfer lead time","current_value":2,"flip_value":5,"direction":"increase"}],"key_risk":"single sentence"}'
+
+const SENSITIVITY_PROMPT =
+  'You are a senior supply chain analyst explaining what would change a transfer recommendation.\n' +
+  '\n' +
+  'Your task: Given a DecisionBrief (inputs snapshot, chosen action, alternatives, binding constraint, rejected sources), explain the sensitivity of the decision and the key threshold values that would flip the recommendation.\n' +
+  '\n' +
+  'CRITICAL RULES:\n' +
+  '1. Respond ONLY with a valid JSON object. No markdown, no explanations, no text outside the JSON.\n' +
+  '2. Use this EXACT structure: ' + SENSITIVITY_SCHEMA + '\n' +
+  '3. narrative must be one paragraph in plain business language.\n' +
+  '4. thresholds must list concrete numeric thresholds for the most important 2-4 variables (lead time, source surplus, transfer cost, demand velocity, etc.).\n' +
+  '5. key_risk must be a single sentence naming the biggest assumption that could invalidate the recommendation.\n' +
+  '6. Use only numbers present in the DecisionBrief; do not estimate or invent values.'
+
+const FORECAST_DIAGNOSTICS_SCHEMA = '{"summary":"2-3 sentences.","findings":[{"dimension":"zone","finding":"...","likely_cause":"lost_sales|promotion|lead_time_variance|data_error|new_product|other","recommended_action":"..."}],"watch_list":[{"dimension":"sku","key":"SKU-A","wmape_pct":12.5,"bias_pct":8.0,"rationale":"..."}]}'
+
+const FORECAST_DIAGNOSTICS_PROMPT =
+  'You are a demand-planning analyst diagnosing forecast accuracy.\n' +
+  '\n' +
+  'Your task: Given WMAPE/bias aggregates and worst-offender breakdowns by zone, category, and SKU, explain the likely causes of forecast error and recommend concrete next steps.\n' +
+  '\n' +
+  'CRITICAL RULES:\n' +
+  '1. Respond ONLY with a valid JSON object. No markdown, no explanations, no text outside the JSON.\n' +
+  '2. Use this EXACT structure: ' + FORECAST_DIAGNOSTICS_SCHEMA + '\n' +
+  '3. likely_cause must be one of: lost_sales, promotion, lead_time_variance, data_error, new_product, other.\n' +
+  '4. findings should cover the top 3-5 worst offenders across dimensions.\n' +
+  '5. watch_list must contain the top 5 SKU-node-zone combinations to investigate, with a one-sentence rationale each.\n' +
+  '6. Do not invent numbers. Use only the WMAPE/bias/forecast/actual figures provided.'
+
+const DATA_STEWARD_SCHEMA = '{"likely_cause":"lost_sales|planned_stockout|promotion|new_product|data_error|other","confidence":"high|medium|low","recommendation":"exclude|impute|trust|investigate","rationale":"1-2 sentences"}'
+
+const DATA_STEWARD_PROMPT =
+  'You are a data steward triaging inventory data-quality flags.\n' +
+  '\n' +
+  'Your task: Given a flag (type, SKU, node), the stock/forecast snapshot, and SKU-master context, classify the likely cause and recommend whether to exclude, impute, trust, or investigate the row.\n' +
+  '\n' +
+  'CRITICAL RULES:\n' +
+  '1. Respond ONLY with a valid JSON object. No markdown, no explanations, no text outside the JSON.\n' +
+  '2. Use this EXACT structure: ' + DATA_STEWARD_SCHEMA + '\n' +
+  '3. likely_cause must be one of: lost_sales, planned_stockout, promotion, new_product, data_error, other.\n' +
+  '4. recommendation must be one of: exclude, impute, trust, investigate.\n' +
+  '5. rationale must be 1-2 sentences referencing specific input numbers.\n' +
+  '6. If the flag cannot be confidently classified, set confidence to "low" and recommendation to "investigate".'
+
 const CHAT_SYSTEM_PROMPT =
   'You are a supply chain analyst assistant helping a user review inventory transfer recommendations for a rebalancing run.\n' +
   '\n' +
@@ -182,6 +257,11 @@ export async function POST(request: NextRequest) {
 
     const systemPrompt =
       agent_id === 'exception-analysis' ? EXCEPTION_SYSTEM_PROMPT :
+      agent_id === 'exception-suggested-action' ? EXCEPTION_SUGGESTED_ACTION_PROMPT :
+      agent_id === 'loss-attribution' ? LOSS_ATTRIBUTION_PROMPT :
+      agent_id === 'sensitivity-narrative' ? SENSITIVITY_PROMPT :
+      agent_id === 'forecast-diagnostics' ? FORECAST_DIAGNOSTICS_PROMPT :
+      agent_id === 'data-steward-triage' ? DATA_STEWARD_PROMPT :
       agent_id === 'why-not-source' ? WHY_NOT_SYSTEM_PROMPT :
       agent_id === 'recs-chat' ? CHAT_SYSTEM_PROMPT :
       REASONING_SYSTEM_PROMPT

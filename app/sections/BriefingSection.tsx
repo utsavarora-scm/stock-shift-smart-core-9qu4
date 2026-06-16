@@ -7,15 +7,16 @@
  * Loss-Attribution and Inbound are placeholder previews (Phase 1 / deferred screen — PRD §6.1).
  */
 
-import React, { useMemo } from 'react'
+import React, { useMemo, useState } from 'react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { ArrowRight, TrendingUp, TrendingDown, Minus, PackageX, ShoppingCart, Ban, RefreshCw, Boxes, AlertTriangle, Truck, Layers, BarChart2, Gauge, Target } from 'lucide-react'
+import { ArrowRight, TrendingUp, TrendingDown, Minus, PackageX, ShoppingCart, Ban, RefreshCw, Boxes, AlertTriangle, Truck, Layers, BarChart2, Gauge, Target, Sparkles, Loader2 } from 'lucide-react'
 import {
   type GlobalFilters, matchesFilters, fmtCurrency, fmtNum, fmtPct, healthClass, coverageClass, wmapeClass, biasClass, Sparkline, FULFILLMENT_TARGET_PCT, isLegacyRun, LegacyRunBanner,
 } from './commandCenter'
 import { computeLossAttribution, type LossAttributionDriver } from '@/lib/lossAttribution'
+import { enhanceExceptionSuggestedAction, type EnhancedSuggestedAction, explainLossAttribution, type LossAttributionExplanation } from '@/lib/agenticHelpers'
 
 interface BriefingProps {
   run: any | null
@@ -157,7 +158,39 @@ export default function BriefingSection({ run, prevRun, runs = [], recommendatio
     return [...fExceptions].sort((a, b) => sev(a.severity) - sev(b.severity)).slice(0, 10)
   }, [fExceptions])
 
+  const [enhancedExceptions, setEnhancedExceptions] = useState<Record<string, EnhancedSuggestedAction>>({})
+  const [enhancingExceptions, setEnhancingExceptions] = useState<Set<string>>(new Set())
+
+  const handleEnhanceException = async (e: any) => {
+    const id = e._id || `${e.exception_type}-${e.sku}-${e.node}`
+    if (enhancedExceptions[id] || enhancingExceptions.has(id)) return
+    setEnhancingExceptions(prev => new Set(prev).add(id))
+    // Build minimal context from available exception fields.
+    const context = {
+      dest_projected_doh: (e as any).dest_projected_doh,
+      dest_norm_doh: (e as any).dest_norm_doh,
+      dest_current_stock: (e as any).dest_current_stock,
+      dest_avg_daily_demand: (e as any).dest_avg_daily_demand,
+    }
+    const enhanced = await enhanceExceptionSuggestedAction(e, context)
+    if (enhanced) {
+      setEnhancedExceptions(prev => ({ ...prev, [id]: enhanced }))
+    }
+    setEnhancingExceptions(prev => { const next = new Set(prev); next.delete(id); return next })
+  }
+
   const lossAttribution = useMemo(() => computeLossAttribution(fNodes, fExceptions), [fNodes, fExceptions])
+
+  const [lossExplanation, setLossExplanation] = useState<LossAttributionExplanation | null>(null)
+  const [lossExplanationLoading, setLossExplanationLoading] = useState(false)
+
+  const handleExplainLossAttribution = async () => {
+    if (lossExplanationLoading || lossAttribution.drivers.length === 0) return
+    setLossExplanationLoading(true)
+    const explanation = await explainLossAttribution(lossAttribution, fNodes, fExceptions)
+    if (explanation) setLossExplanation(explanation)
+    setLossExplanationLoading(false)
+  }
 
   if (!run) {
     return (
@@ -256,7 +289,7 @@ export default function BriefingSection({ run, prevRun, runs = [], recommendatio
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
         {/* Action queue */}
         <Card className="border shadow-none rounded-sm">
-          <CardHeader className="pb-1"><CardTitle className="text-sm font-semibold">Today's Action Queue</CardTitle></CardHeader>
+          <CardHeader className="pb-1"><CardTitle className="text-sm font-semibold">Today&apos;s Action Queue</CardTitle></CardHeader>
           <CardContent className="p-2">
             <ActionRow icon={PackageX} label="Transfers recommended" count={queue.transfers} screen="actions" tone="text-primary" />
             <ActionRow icon={ShoppingCart} label="POs to plan" count={queue.pos} screen="actions" tone="text-blue-600" />
@@ -294,10 +327,19 @@ export default function BriefingSection({ run, prevRun, runs = [], recommendatio
 
       {/* Loss-attribution waterfall (PRD §7.4) */}
       <Card className="border shadow-none rounded-sm">
-        <CardHeader className="pb-2">
+        <CardHeader className="pb-2 flex flex-row items-center justify-between">
           <CardTitle className="text-sm font-semibold flex items-center gap-2">
             <BarChart2 className="w-4 h-4" />Loss Attribution — why demand was missed
           </CardTitle>
+          {lossAttribution.drivers.length > 0 && (
+            <button
+              onClick={handleExplainLossAttribution}
+              disabled={lossExplanationLoading}
+              className="inline-flex items-center gap-1 text-[10px] text-primary hover:underline disabled:opacity-50"
+            >
+              {lossExplanationLoading ? <><Loader2 className="w-3 h-3 animate-spin" />Analyzing...</> : <><Sparkles className="w-3 h-3" />Explain drivers</>}
+            </button>
+          )}
         </CardHeader>
         <CardContent className="p-4 pt-0">
           {lossAttribution.drivers.length === 0 ? (
@@ -325,6 +367,32 @@ export default function BriefingSection({ run, prevRun, runs = [], recommendatio
                   </div>
                 ))}
               </div>
+              {lossExplanation && (
+                <div className="border rounded-sm bg-muted/30 p-3 space-y-2">
+                  <p className="text-xs leading-relaxed">{lossExplanation.summary}</p>
+                  {lossExplanation.drivers.length > 0 && (
+                    <div className="space-y-1">
+                      <p className="text-[10px] font-medium text-muted-foreground">Probable drivers</p>
+                      {lossExplanation.drivers.map((d, i) => (
+                        <div key={i} className="flex items-start gap-2 text-xs">
+                          <span className="text-muted-foreground">{Math.round((d.probability || 0) * 100)}%</span>
+                          <span>{d.description}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {lossExplanation.ranked_fixes.length > 0 && (
+                    <div className="space-y-1">
+                      <p className="text-[10px] font-medium text-muted-foreground">Top fixes</p>
+                      <ol className="text-xs list-decimal ml-4 space-y-0.5">
+                        {lossExplanation.ranked_fixes.map((f, i) => (
+                          <li key={i}><span className="font-medium">{f.action}</span> <span className="text-muted-foreground">({f.expected_impact}) — {f.rationale}</span></li>
+                        ))}
+                      </ol>
+                    </div>
+                  )}
+                </div>
+              )}
               <p className="text-[10px] text-muted-foreground border-t border-border pt-2">{lossAttribution.coverage_note}</p>
             </div>
           )}
@@ -349,20 +417,47 @@ export default function BriefingSection({ run, prevRun, runs = [], recommendatio
                   <th className="text-left font-medium py-1.5 px-2">Type</th>
                   <th className="text-left font-medium py-1.5 px-2">Severity</th>
                   <th className="text-left font-medium py-1.5 px-4">Why</th>
+                  <th className="text-left font-medium py-1.5 px-2">Action</th>
                 </tr>
               </thead>
               <tbody>
-                {topExceptions.map((e, i) => (
-                  <tr key={e._id || i} className="border-b border-border/50 hover:bg-muted/30">
-                    <td className="py-1.5 px-4 font-mono text-[11px]">{e.sku || '—'}</td>
-                    <td className="py-1.5 px-2">{e.node || '—'}</td>
-                    <td className="py-1.5 px-2">{(e.exception_type || e.insight_type || '').replace(/_/g, ' ')}</td>
-                    <td className="py-1.5 px-2">
-                      <Badge variant="outline" className={`text-[10px] ${String(e.severity).toLowerCase() === 'critical' ? 'border-red-300 text-red-600' : String(e.severity).toLowerCase() === 'high' ? 'border-amber-300 text-amber-600' : ''}`}>{e.severity || 'info'}</Badge>
-                    </td>
-                    <td className="py-1.5 px-4 text-muted-foreground max-w-md truncate">{e.description || e.suggested_action || '—'}</td>
-                  </tr>
-                ))}
+                {topExceptions.map((e, i) => {
+                  const exId = e._id || `${e.exception_type}-${e.sku}-${e.node}`
+                  const enhanced = enhancedExceptions[exId]
+                  const isEnhancing = enhancingExceptions.has(exId)
+                  return (
+                    <tr key={e._id || i} className="border-b border-border/50 hover:bg-muted/30">
+                      <td className="py-1.5 px-4 font-mono text-[11px]">{e.sku || '—'}</td>
+                      <td className="py-1.5 px-2">{e.node || '—'}</td>
+                      <td className="py-1.5 px-2">{(e.exception_type || e.insight_type || '').replace(/_/g, ' ')}</td>
+                      <td className="py-1.5 px-2">
+                        <Badge variant="outline" className={`text-[10px] ${String(e.severity).toLowerCase() === 'critical' ? 'border-red-300 text-red-600' : String(e.severity).toLowerCase() === 'high' ? 'border-amber-300 text-amber-600' : ''}`}>{e.severity || 'info'}</Badge>
+                      </td>
+                      <td className="py-1.5 px-4 text-muted-foreground max-w-md truncate">{e.description || '—'}</td>
+                      <td className="py-1.5 px-2">
+                        {enhanced ? (
+                          <div className="max-w-[16rem]">
+                            <p className="text-xs font-medium text-foreground">{enhanced.suggested_action}</p>
+                            <p className="text-[10px] text-muted-foreground mt-0.5">{enhanced.rationale}</p>
+                            {enhanced.next_steps.length > 0 && (
+                              <ul className="text-[10px] text-muted-foreground mt-0.5 list-disc ml-3">
+                                {enhanced.next_steps.map((step, idx) => <li key={idx}>{step}</li>)}
+                              </ul>
+                            )}
+                          </div>
+                        ) : (
+                          <button
+                            onClick={() => handleEnhanceException(e)}
+                            disabled={isEnhancing}
+                            className="inline-flex items-center gap-1 text-[10px] text-primary hover:underline disabled:opacity-50"
+                          >
+                            {isEnhancing ? <><Loader2 className="w-3 h-3 animate-spin" />Enhancing...</> : <><Sparkles className="w-3 h-3" />Enhance</>}
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  )
+                })}
               </tbody>
             </table>
           )}

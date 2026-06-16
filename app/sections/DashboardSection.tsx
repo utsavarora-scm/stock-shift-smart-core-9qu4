@@ -5,9 +5,10 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Progress } from '@/components/ui/progress'
-import { Loader2, Upload, FileText, CheckCircle2, AlertTriangle, X, BarChart3, Clock, Inbox, AlertCircle, Download, SlidersHorizontal, BookOpen } from 'lucide-react'
+import { Loader2, Upload, FileText, CheckCircle2, AlertTriangle, X, BarChart3, Clock, Inbox, AlertCircle, Download, SlidersHorizontal, BookOpen, Sparkles } from 'lucide-react'
 import { parseCsv, rebalance } from '@/lib/rebalancer'
 import { buildEffectiveInputs, buildReconciliationReport, detectDataQualityFlags, enrichV2Result, normalizeAdvancedInputs, summarizeV2, type ReconciliationReport } from '@/lib/planningV2'
+import { triageDataQualityFlag, type DataQualityTriage, type DataQualityFlagContext } from '@/lib/agenticHelpers'
 import { computeFulfillment, computeSalesFulfillment } from '@/lib/fulfillment'
 import { computeForecastAccuracy } from '@/lib/forecastAccuracy'
 import { V2_CSV_TEMPLATES, V2_INPUT_GUIDE, templateToCsv } from '@/lib/v2InputGuide'
@@ -97,6 +98,10 @@ export default function DashboardSection({
   )
   const [advancedIssues, setAdvancedIssues] = useState<ValidationIssue[]>([])
   const [reconciliation, setReconciliation] = useState<ReconciliationReport | null>(null)
+  const [dataQualityFlags, setDataQualityFlags] = useState<any[]>([])
+  const [flagContexts, setFlagContexts] = useState<Record<string, DataQualityFlagContext>>({})
+  const [flagTriages, setFlagTriages] = useState<Record<string, DataQualityTriage>>({})
+  const [triageLoading, setTriageLoading] = useState<Set<string>>(new Set())
 
   const allValid = csvFiles.every(f => f.valid === true)
   const allAdvancedValid = advancedFiles.every(f => f.valid !== false)
@@ -137,6 +142,16 @@ export default function DashboardSection({
     V2_CSV_TEMPLATES.forEach(template => downloadText(template.filename, templateToCsv(template), 'text/csv;charset=utf-8'))
   }
 
+  const handleTriageFlag = async (flag: any) => {
+    const key = `${flag.flag_type}-${flag.node_id}-${flag.sku}`
+    if (flagTriages[key] || triageLoading.has(key)) return
+    setTriageLoading(prev => new Set(prev).add(key))
+    const context = flagContexts[key] || { current_stock: 0, total_forecast_qty: 0 }
+    const triage = await triageDataQualityFlag(flag, context, { model })
+    if (triage) setFlagTriages(prev => ({ ...prev, [key]: triage }))
+    setTriageLoading(prev => { const next = new Set(prev); next.delete(key); return next })
+  }
+
   const handleGenerate = async () => {
     setGenerating(true)
     setGenError('')
@@ -173,6 +188,33 @@ export default function DashboardSection({
       // Censored-demand / missing-SOH detection runs on the ORIGINAL snapshot, before
       // pipeline supply is folded in (PRD §7.3). Flags feed insights + confidence capping.
       planning.data_quality_flags = detectDataQualityFlags(inputs)
+      setDataQualityFlags(planning.data_quality_flags)
+      // Build per-flag context for the data-steward agent.
+      const stockMap = new Map<string, number>()
+      inputs.inventory.forEach(inv => stockMap.set(`${inv.node_id}__${inv.sku}`, Number(inv.current_stock || 0)))
+      const forecastMap = new Map<string, number>()
+      inputs.forecast.forEach(f => forecastMap.set(`${f.node_id}__${f.sku}`, (forecastMap.get(`${f.node_id}__${f.sku}`) || 0) + Number(f.forecast_qty || 0)))
+      const demandDaysMap = new Map<string, Set<string>>()
+      inputs.forecast.forEach(f => { const k = `${f.node_id}__${f.sku}`; if (!demandDaysMap.has(k)) demandDaysMap.set(k, new Set()); demandDaysMap.get(k)!.add(f.date) })
+      const normsMap = new Map<string, number>()
+      inputs.norms.forEach(n => normsMap.set(`${n.node_id}__${n.sku}`, Number(n.min_doh || 0)))
+      const contexts: Record<string, DataQualityFlagContext> = {}
+      planning.data_quality_flags.forEach((flag: any) => {
+        const k = `${flag.node_id}__${flag.sku}`
+        const totalForecast = forecastMap.get(k) || 0
+        const days = demandDaysMap.get(k)?.size || 1
+        const avgDaily = totalForecast / days
+        const stock = stockMap.get(k) || 0
+        const normDoh = normsMap.get(k) || 0
+        contexts[`${flag.flag_type}-${flag.node_id}-${flag.sku}`] = {
+          current_stock: stock,
+          total_forecast_qty: totalForecast,
+          avg_daily_demand: avgDaily,
+          projected_doh: avgDaily > 0 ? stock / avgDaily : 0,
+          norm_doh: normDoh,
+        }
+      })
+      setFlagContexts(contexts)
       setAdvancedIssues(planning.validation_issues)
       setReconciliation(buildReconciliationReport(inputs, planning))
       const effectiveInputs = buildEffectiveInputs(inputs, planning)
@@ -529,7 +571,50 @@ export default function DashboardSection({
                 <p className="text-muted-foreground">{reconciliation.orphaned_lanes.slice(0, 5).map(l => `${l.source_node_id}→${l.dest_node_id}`).join(', ')}{reconciliation.orphaned_lanes.length > 5 ? ` + ${reconciliation.orphaned_lanes.length - 5} more` : ''}</p>
               </div>
             )}
-            {reconciliation.totals.unmapped_sku_count === 0 && reconciliation.totals.missing_hierarchy_count === 0 && reconciliation.totals.orphaned_lane_count === 0 && (
+            {dataQualityFlags.length > 0 && (
+              <div className="border rounded-sm bg-muted/30 p-3 mt-3">
+                <p className="text-xs font-semibold mb-2 flex items-center gap-1.5"><AlertTriangle className="w-3.5 h-3.5 text-orange-600" />Data Quality Flags ({dataQualityFlags.length})</p>
+                <div className="space-y-2">
+                  {dataQualityFlags.map((flag: any, idx: number) => {
+                    const key = `${flag.flag_type}-${flag.node_id}-${flag.sku}`
+                    const triage = flagTriages[key]
+                    const loading = triageLoading.has(key)
+                    return (
+                      <div key={idx} className="text-xs border-b border-border/50 last:border-0 pb-2 last:pb-0">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <Badge variant="outline" className="text-[10px] rounded-sm">{flag.flag_type.replace(/_/g, ' ')}</Badge>
+                            <span className="font-mono text-[11px]">{flag.sku}</span>
+                            <span className="text-muted-foreground">@ {flag.node_id}</span>
+                          </div>
+                          {!triage && (
+                            <button
+                              onClick={() => handleTriageFlag(flag)}
+                              disabled={loading}
+                              className="inline-flex items-center gap-1 text-[10px] text-primary hover:underline disabled:opacity-50"
+                            >
+                              {loading ? <><Loader2 className="w-3 h-3 animate-spin" />Triage...</> : <><Sparkles className="w-3 h-3" />Triage</>}
+                            </button>
+                          )}
+                        </div>
+                        <p className="text-muted-foreground mt-0.5">{flag.detail}</p>
+                        {triage && (
+                          <div className="mt-1.5 p-2 bg-background rounded-sm border">
+                            <div className="flex items-center gap-2">
+                              <Badge variant="outline" className={`text-[10px] rounded-sm ${triage.confidence === 'high' ? 'border-green-300 text-green-700' : triage.confidence === 'medium' ? 'border-amber-300 text-amber-700' : 'border-slate-300 text-slate-700'}`}>{triage.confidence}</Badge>
+                              <span className="font-medium capitalize">{triage.recommendation.replace(/_/g, ' ')}</span>
+                              <span className="text-[10px] text-muted-foreground">({triage.likely_cause.replace(/_/g, ' ')})</span>
+                            </div>
+                            <p className="text-[10px] text-muted-foreground mt-0.5">{triage.rationale}</p>
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
+            {reconciliation.totals.unmapped_sku_count === 0 && reconciliation.totals.missing_hierarchy_count === 0 && reconciliation.totals.orphaned_lane_count === 0 && dataQualityFlags.length === 0 && (
               <p className="text-xs text-emerald-600">All master-data checks passed — no gaps detected.</p>
             )}
           </CardContent>

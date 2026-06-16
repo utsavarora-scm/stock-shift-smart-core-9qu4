@@ -584,7 +584,7 @@ export default function Page() {
                     <NetworkMapSection run={currentRun} nodeStates={nodeStates} recommendations={recommendations} filters={filters} onNavigate={setScreen} />
                   )}
                   {screen === 'accuracy' && (
-                    <ForecastAccuracySection run={currentRun} runs={runs} filters={filters} onNavigate={setScreen} />
+                    <ForecastAccuracySection run={currentRun} runs={runs} nodeStates={nodeStates} filters={filters} onNavigate={setScreen} model={model} />
                   )}
                   {screen === 'visualizations' && (
                     <VisualizationsSection recommendations={recommendations} exceptions={exceptions} />

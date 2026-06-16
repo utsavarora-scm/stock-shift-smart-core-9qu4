@@ -11,8 +11,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Slider } from '@/components/ui/slider'
-import { Loader2, ChevronDown, ChevronUp, ArrowRight, AlertTriangle, Search, CheckCircle2, XCircle, Filter, HelpCircle, MessageSquare, X, Send, Download, Sliders, RotateCcw } from 'lucide-react'
+import { Loader2, ChevronDown, ChevronUp, ArrowRight, AlertTriangle, Search, CheckCircle2, XCircle, Filter, HelpCircle, MessageSquare, X, Send, Download, Sliders, RotateCcw, Sparkles } from 'lucide-react'
 import { callAIAgent } from '@/lib/aiAgent'
+import { explainSensitivity, type SensitivityExplanation } from '@/lib/agenticHelpers'
+import type { RecommendationCandidate } from '@/lib/types'
 
 interface Recommendation {
   _id?: string
@@ -241,6 +243,25 @@ export default function RecommendationsSection({ recommendations, exceptions, ru
   const [whyNotLoading, setWhyNotLoading] = useState(false)
   const [whyNotError, setWhyNotError] = useState<string | null>(null)
   const [whyNotExplanations, setWhyNotExplanations] = useState<Array<{ node_id: string; node_name: string; rejection_reason: string; explanation: string }>>([])
+
+  const [sensitivityExplanations, setSensitivityExplanations] = useState<Record<string, SensitivityExplanation>>({})
+  const [sensitivityLoading, setSensitivityLoading] = useState<Set<string>>(new Set())
+
+  const handleExplainSensitivity = async (rec: Recommendation) => {
+    const key = rec._id || `${rec.rank}-${rec.sku}`
+    if (sensitivityExplanations[key] || sensitivityLoading.has(key)) return
+    setSensitivityLoading(prev => new Set(prev).add(key))
+    const explanation = await explainSensitivity(
+      (rec as any).decision_brief,
+      ((rec as any).candidate_actions || []) as RecommendationCandidate[],
+      (rec as any).rejected_sources || [],
+      { model }
+    )
+    if (explanation) {
+      setSensitivityExplanations(prev => ({ ...prev, [key]: explanation }))
+    }
+    setSensitivityLoading(prev => { const next = new Set(prev); next.delete(key); return next })
+  }
 
   const handleExplainRejected = async (rec: Recommendation) => {
     const rejected = rec.rejected_sources ?? []
@@ -640,6 +661,56 @@ export default function RecommendationsSection({ recommendations, exceptions, ru
                                       </div>
                                     ))}
                                   </div>
+                                </div>
+                              )}
+                              {((rec as any).decision_brief) && (
+                                <div>
+                                  <p className="text-xs font-semibold mb-1 flex items-center gap-1">
+                                    <Sparkles className="w-3 h-3" />What would change this decision?
+                                  </p>
+                                  {(() => {
+                                    const key = rec._id || `${rec.rank}-${rec.sku}`
+                                    const sens = sensitivityExplanations[key]
+                                    const loading = sensitivityLoading.has(key)
+                                    return sens ? (
+                                      <div className="border rounded-sm bg-muted/30 p-3 space-y-2">
+                                        <p className="text-xs leading-relaxed">{sens.narrative}</p>
+                                        {sens.thresholds.length > 0 && (
+                                          <div className="overflow-auto">
+                                            <table className="text-[11px] w-full">
+                                              <thead>
+                                                <tr className="text-muted-foreground border-b border-border">
+                                                  <th className="text-left font-medium py-1 pr-2">Variable</th>
+                                                  <th className="text-right font-medium py-1 px-2">Current</th>
+                                                  <th className="text-left font-medium py-1 px-2">Flip</th>
+                                                </tr>
+                                              </thead>
+                                              <tbody>
+                                                {sens.thresholds.map((t, i) => (
+                                                  <tr key={i} className="border-b border-border/50">
+                                                    <td className="py-1 pr-2">{t.variable}</td>
+                                                    <td className="text-right py-1 px-2 tabular-nums">{t.current_value}</td>
+                                                    <td className="py-1 px-2 text-muted-foreground">{t.direction} → {t.flip_value}</td>
+                                                  </tr>
+                                                ))}
+                                              </tbody>
+                                            </table>
+                                          </div>
+                                        )}
+                                        {sens.key_risk && <p className="text-[10px] text-muted-foreground"><span className="font-medium">Key risk:</span> {sens.key_risk}</p>}
+                                      </div>
+                                    ) : (
+                                      <Button
+                                        size="sm"
+                                        variant="outline"
+                                        className="h-6 text-[10px] rounded-sm"
+                                        disabled={loading}
+                                        onClick={(e) => { e.stopPropagation(); handleExplainSensitivity(rec) }}
+                                      >
+                                        {loading ? <><Loader2 className="w-3 h-3 animate-spin mr-1" />Analyzing...</> : <><Sparkles className="w-3 h-3 mr-1" />Explain sensitivity</>}
+                                      </Button>
+                                    )
+                                  })()}
                                 </div>
                               )}
                               <div className="flex flex-wrap items-center gap-2">

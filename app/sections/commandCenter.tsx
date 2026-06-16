@@ -15,17 +15,15 @@ export interface GlobalFilters {
   bu: string
   vertical: string
   category: string
-  seller_type: string
   zone: string
 }
 
-export const EMPTY_FILTERS: GlobalFilters = { bu: 'all', vertical: 'all', category: 'all', seller_type: 'all', zone: 'all' }
+export const EMPTY_FILTERS: GlobalFilters = { bu: 'all', vertical: 'all', category: 'all', zone: 'all' }
 
 const FILTER_DIMS: Array<{ key: keyof GlobalFilters; label: string; rowKeys: string[] }> = [
   { key: 'bu', label: 'Business Unit', rowKeys: ['bu'] },
   { key: 'vertical', label: 'Vertical', rowKeys: ['vertical'] },
   { key: 'category', label: 'Category', rowKeys: ['category'] },
-  { key: 'seller_type', label: 'Seller Type', rowKeys: ['seller_type'] },
   // Zone can live on different keys depending on the row type (NodeState vs Recommendation).
   { key: 'zone', label: 'Zone', rowKeys: ['zone', 'dest_zone'] },
 ]
@@ -33,7 +31,7 @@ const FILTER_DIMS: Array<{ key: keyof GlobalFilters; label: string; rowKeys: str
 /** Derive the available option list for each dimension from whatever rows we have. */
 export function deriveFilterOptions(rows: any[]): Record<keyof GlobalFilters, string[]> {
   const out: Record<keyof GlobalFilters, Set<string>> = {
-    bu: new Set(), vertical: new Set(), category: new Set(), seller_type: new Set(), zone: new Set(),
+    bu: new Set(), vertical: new Set(), category: new Set(), zone: new Set(),
   }
   rows.forEach(r => {
     FILTER_DIMS.forEach(dim => {
@@ -45,8 +43,7 @@ export function deriveFilterOptions(rows: any[]): Record<keyof GlobalFilters, st
   })
   return {
     bu: Array.from(out.bu).sort(), vertical: Array.from(out.vertical).sort(),
-    category: Array.from(out.category).sort(), seller_type: Array.from(out.seller_type).sort(),
-    zone: Array.from(out.zone).sort(),
+    category: Array.from(out.category).sort(), zone: Array.from(out.zone).sort(),
   }
 }
 

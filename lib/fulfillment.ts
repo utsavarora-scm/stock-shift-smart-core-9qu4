@@ -36,6 +36,7 @@ import {
   orderUpToLevel,
   DEFAULT_REVIEW_FREQ_DAYS,
   SS_FALLBACK_FRACTION,
+  EXCESS_NORM_MULTIPLIER,
 } from './metrics'
 import { buildSkuDimensionLookup } from './planningV2'
 import { planAction } from './actionPlanner'
@@ -308,6 +309,7 @@ export function computeFulfillment(
 
     const openPoQty = openPoQtyMap.get(k) ?? 0
     const natSuff = isNationalSufficient(natEff.get(sku) ?? 0, natNorm.get(sku) ?? 0)
+    const natExcess = (natEff.get(sku) ?? 0) >= EXCESS_NORM_MULTIPLIER * (natNorm.get(sku) ?? 0)
     const linkedTransfer = recByDestSku.get(k)
     const networkSurplus = (natEff.get(sku) ?? 0) - (natNorm.get(sku) ?? 0) > 0
     const viableTransfer = Boolean(linkedTransfer) || networkSurplus
@@ -348,6 +350,7 @@ export function computeFulfillment(
       norm_units: Math.round(normTarget * 100) / 100,
       national_cover_days: Number.isFinite(nationalCoverDays) ? Math.round(nationalCoverDays * 10) / 10 : 999,
       national_sufficient: natSuff,
+      national_excess: natExcess,
       open_po_qty: Math.round(openPoQty * 100) / 100,
       recommended_action: action.action,
       action_rationale: action.rationale,
@@ -385,14 +388,30 @@ export function computeFulfillment(
     return tot > 0 ? Math.round((met / tot) * 1000) / 10 : 100
   }
   const round1 = (n: number) => Math.round(n * 10) / 10
-  // Per-group rows use raw (uncapped) coverage so over-/under-stocking stays visible.
+  // Per-group rows cap at SKU level (same as pooledCoverage headline) so over-stock in one SKU
+  // cannot inflate the zone/cluster number by masking a shortfall in another SKU.
+  const groupCoverage = (
+    skuMap: Map<string, { stock: number; norm: number; ss: number }>,
+    prefix: string,
+    field: 'norm' | 'ss',
+  ): number => {
+    let met = 0, tot = 0
+    skuMap.forEach((v, k) => {
+      if (k.startsWith(prefix + '__')) { const target = v[field]; if (target > 0) { met += Math.min(v.stock, target); tot += target } }
+    })
+    return tot > 0 ? round1((met / tot) * 100) : 100
+  }
   const per_zone_coverage: CoverageRow[] = Array.from(covZone.entries()).map(([zone, v]) => ({
     key: zone, zone, stock: Math.round(v.stock), norm_units: Math.round(v.norm), ss_units: Math.round(v.ss),
-    norm_coverage_pct: round1(normCoverage(v.stock, v.norm)), ss_coverage_pct: round1(ssCoverage(v.stock, v.ss)), node_count: v.nodes.size,
+    norm_coverage_pct: groupCoverage(covZoneSku, zone, 'norm'),
+    ss_coverage_pct: groupCoverage(covZoneSku, zone, 'ss'),
+    node_count: v.nodes.size,
   }))
   const per_cluster_coverage: CoverageRow[] = Array.from(covCluster.entries()).map(([cluster_id, v]) => ({
     key: cluster_id, zone: v.zone, stock: Math.round(v.stock), norm_units: Math.round(v.norm), ss_units: Math.round(v.ss),
-    norm_coverage_pct: round1(normCoverage(v.stock, v.norm)), ss_coverage_pct: round1(ssCoverage(v.stock, v.ss)), node_count: v.nodes.size,
+    norm_coverage_pct: groupCoverage(covClusterSku, cluster_id, 'norm'),
+    ss_coverage_pct: groupCoverage(covClusterSku, cluster_id, 'ss'),
+    node_count: v.nodes.size,
   }))
 
   return {

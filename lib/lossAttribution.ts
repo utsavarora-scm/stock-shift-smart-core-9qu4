@@ -1,29 +1,32 @@
 /**
- * Loss-attribution waterfall (PRD §7.4).
+ * Loss-attribution waterfall (PRD §7.4) — decision-centric taxonomy.
  * Pure, deterministic — same pattern as lib/fulfillment.ts.
  *
- * Decomposes shortfall (below_ss + below_norm) positions into named drivers using the persisted
- * nodeStates and insights from the same run. No LLM, no history required.
+ * ADDITIVE model: a single shortfall node can contribute to multiple drivers simultaneously.
  *
- * Computable drivers (current inputs):
- *   no_feasible_source  — rebalancer found no eligible surplus source
- *   vendor_unavailable  — lane closed via lane_overrides (surfaced as lane_unavailable insight)
- *   capacity_block      — sending or receiving node at capacity (warehouse_capacity_blocked insight)
- *   po_delay            — open PO exists but shortfall persists (PO not yet scheduled/received)
- *   residual            — shortfall with no named driver in current data
+ * Procurement decomposition (per node-SKU):
+ *   schedule_pending  = min(shortfall, open_po_qty)          — what the existing PO covers
+ *   buy_required      = max(0, shortfall − scheduled)        — remaining gap, only when national
+ *                       stock is insufficient (buying more isn't wasteful)
  *
- * Deferred drivers (need execution_outcomes history):
- *   forecast_error, promise_engine_loss
+ * Transfer is independent of buy/schedule. It represents what the rebalancing engine can move
+ * internally. The supply chain may still choose to buy if national surplus criteria isn't met.
+ *
+ * capacity_blocked and structural absorb any unaddressed residual (shortfall not covered by
+ * schedule or buy) where no actionable transfer rec exists.
+ *
+ * Percentages are each driver's share of total shortfall and may sum to > 100% because
+ * transfer_feasible can coexist with schedule_pending and buy_required.
  */
 
 import type { NodeStateRow, RebalanceException } from './types'
 
 export type LossDriverType =
-  | 'no_feasible_source'
-  | 'vendor_unavailable'
-  | 'capacity_block'
-  | 'po_delay'
-  | 'residual'
+  | 'transfer_feasible'
+  | 'buy_required'
+  | 'schedule_pending'
+  | 'capacity_blocked'
+  | 'structural'
 
 export interface LossAttributionDriver {
   type: LossDriverType
@@ -41,26 +44,26 @@ export interface LossAttributionResult {
   coverage_note: string
 }
 
-const DRIVER_LABELS: Record<LossDriverType, string> = {
-  no_feasible_source: 'No feasible source',
-  vendor_unavailable: 'Lane closed / vendor unavailable',
-  capacity_block: 'Capacity block',
-  po_delay: 'PO pending / not scheduled',
-  residual: 'Other / unattributed',
+export const DRIVER_LABELS: Record<LossDriverType, string> = {
+  transfer_feasible: 'Transfer available — act now',
+  buy_required: 'Buy required — raise PO for remaining gap',
+  schedule_pending: 'Inbound pending — schedule appointment',
+  capacity_blocked: 'Blocked — capacity / lane constraint',
+  structural: 'Structural shortfall — no action path',
 }
 
-// Priority order for the waterfall: first matching driver wins per (node, sku).
-const WATERFALL: LossDriverType[] = [
-  'no_feasible_source',
-  'vendor_unavailable',
-  'capacity_block',
-  'po_delay',
-  'residual',
+const DISPLAY_ORDER: LossDriverType[] = [
+  'transfer_feasible',
+  'schedule_pending',
+  'buy_required',
+  'capacity_blocked',
+  'structural',
 ]
 
 export function computeLossAttribution(
   nodeStates: NodeStateRow[],
   insights: RebalanceException[],
+  recommendations: any[] = [],
 ): LossAttributionResult {
   const missNodes = nodeStates.filter(n => n.position === 'below_ss' || n.position === 'below_norm')
 
@@ -76,56 +79,90 @@ export function computeLossAttribution(
     }
   }
 
-  // Build driver key-sets from persisted insights.
-  // insight.node for no_feasible_source = dest_node_id
-  // insight.node for capacity_block / lane_unavailable = "source->dest" — extract dest.
-  const keysByDriver: Record<string, Set<string>> = {
-    no_feasible_source: new Set(),
-    vendor_unavailable: new Set(),
-    capacity_block: new Set(),
-  }
-
+  // Build lookup sets from insights and recommendations.
+  const capacityBlockedKeys = new Set<string>()
   insights.forEach(ex => {
     const type = (ex.exception_type || ex.insight_type) as string
     const nodeRaw = ex.node || ''
     const dest = nodeRaw.includes('->') ? (nodeRaw.split('->')[1] ?? nodeRaw).trim() : nodeRaw
     const k = `${dest}__${ex.sku}`
-    if (type === 'no_feasible_source') keysByDriver.no_feasible_source.add(k)
-    else if (type === 'lane_unavailable') keysByDriver.vendor_unavailable.add(k)
-    else if (type === 'warehouse_capacity_blocked') keysByDriver.capacity_block.add(k)
+    if (type === 'warehouse_capacity_blocked' || type === 'lane_unavailable') capacityBlockedKeys.add(k)
   })
 
-  // Accumulate per driver.
+  const recKeys = new Set<string>(recommendations.map((r: any) => `${r.dest_node}__${r.sku}`))
+
   const buckets: Record<LossDriverType, { qty: number; value: number; count: number }> = {
-    no_feasible_source: { qty: 0, value: 0, count: 0 },
-    vendor_unavailable: { qty: 0, value: 0, count: 0 },
-    capacity_block: { qty: 0, value: 0, count: 0 },
-    po_delay: { qty: 0, value: 0, count: 0 },
-    residual: { qty: 0, value: 0, count: 0 },
+    transfer_feasible: { qty: 0, value: 0, count: 0 },
+    buy_required: { qty: 0, value: 0, count: 0 },
+    schedule_pending: { qty: 0, value: 0, count: 0 },
+    capacity_blocked: { qty: 0, value: 0, count: 0 },
+    structural: { qty: 0, value: 0, count: 0 },
   }
 
   missNodes.forEach(n => {
     const k = `${n.node_id}__${n.sku}`
-    const qty = n.shortfall_qty || 0
+    const shortfall = n.shortfall_qty || 0
+    if (shortfall <= 0) return
+
+    const openPoQty = n.open_po_qty || 0
+    const hasRec = recKeys.has(k)
+    const hasCapBlock = capacityBlockedKeys.has(k)
+    // national_excess: national stock ≥ 2× national norm — suppress buy signal (buying would be wasteful).
+    // Uses the same 2× threshold as the excess-band classifier, not the 1.5× action-planner threshold.
+    const natExcess = Boolean(n.national_excess)
     const value = n.risk_value || 0
 
-    // Assign the first matching driver in priority order.
-    let driver: LossDriverType = 'residual'
-    for (const d of WATERFALL) {
-      if (d === 'residual') break
-      if (d === 'po_delay') {
-        if ((n.open_po_qty || 0) > 0) { driver = 'po_delay'; break }
-      } else if (keysByDriver[d]?.has(k)) {
-        driver = d; break
-      }
+    // Procurement decomposition (complementary — sum ≤ shortfall per node):
+    //   schedule covers what the existing inbound PO can deliver.
+    //   remaining gap = shortfall − scheduled, addressed by transfer OR buy (or both).
+    const schedQty = openPoQty > 0 ? Math.min(shortfall, openPoQty) : 0
+    const remainingGap = Math.max(0, shortfall - schedQty)
+
+    // Buy required: remaining gap when national stock is not in excess (buying isn't wasteful).
+    const buyQty = !natExcess ? remainingGap : 0
+    // Unaddressed: remaining gap when national IS in excess (can't buy; depends on transfer or structural).
+    const unaddressed = natExcess ? remainingGap : 0
+
+    // Transfer: independent rebalancing signal covering the same remaining gap.
+    // Coexists with buy/schedule — supply chain may still buy if national surplus criteria isn't met.
+    if (hasRec && remainingGap > 0) {
+      buckets['transfer_feasible'].qty += remainingGap
+      buckets['transfer_feasible'].value += value * (remainingGap / shortfall)
+      buckets['transfer_feasible'].count++
     }
 
-    buckets[driver].qty += qty
-    buckets[driver].value += value
-    buckets[driver].count++
+    // Schedule pending: existing inbound PO covers part/all of the shortfall.
+    if (schedQty > 0) {
+      buckets['schedule_pending'].qty += schedQty
+      buckets['schedule_pending'].value += value * (schedQty / shortfall)
+      buckets['schedule_pending'].count++
+    }
+
+    // Buy required: remaining gap after schedule, only when national stock is not in excess.
+    if (buyQty > 0) {
+      buckets['buy_required'].qty += buyQty
+      buckets['buy_required'].value += value * (buyQty / shortfall)
+      buckets['buy_required'].count++
+    }
+
+    // Unaddressed remainder (national IS in excess — can't buy, no rec, or cap block):
+    if (unaddressed > 0) {
+      if (hasCapBlock) {
+        // Capacity constraint prevents receiving — the block must be lifted first.
+        buckets['capacity_blocked'].qty += unaddressed
+        buckets['capacity_blocked'].value += value * (unaddressed / shortfall)
+        buckets['capacity_blocked'].count++
+      } else if (!hasRec) {
+        // National has excess but no rec was generated and no block — structural gap.
+        buckets['structural'].qty += unaddressed
+        buckets['structural'].value += value * (unaddressed / shortfall)
+        buckets['structural'].count++
+      }
+      // If hasRec: the transfer rec covers this unaddressed portion — already counted above.
+    }
   })
 
-  const drivers: LossAttributionDriver[] = WATERFALL
+  const drivers: LossAttributionDriver[] = DISPLAY_ORDER
     .filter(d => buckets[d].count > 0)
     .map(type => ({
       type,
@@ -140,7 +177,6 @@ export function computeLossAttribution(
     total_miss_qty: Math.round(totalMissQty * 100) / 100,
     total_risk_value: Math.round(totalRiskValue * 100) / 100,
     drivers,
-    coverage_note:
-      'Partial coverage: no-source, lane-closed, capacity-block, and PO-pending drivers. Forecast-error requires execution_outcomes history (Phase 1).',
+    coverage_note: 'Schedule = what the existing PO delivers; Buy = remaining gap when national stock is below 2× norm (excess at 2× suppresses buy). Transfer is an independent rebalancing signal and may coexist with buy/schedule — percentages can sum to > 100%.',
   }
 }

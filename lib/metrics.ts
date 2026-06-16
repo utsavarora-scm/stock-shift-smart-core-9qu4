@@ -79,6 +79,14 @@ export function normCoverage(stock: number, normTargetUnits: number): number {
 }
 
 /**
+ * Norm coverage capped at 100%, for use in rollup contexts where over-coverage in one SKU must
+ * not compensate for under-coverage in another. Use normCoverage() when over-stock visibility matters.
+ */
+export function cappedNormCoverage(stock: number, normTargetUnits: number): number {
+  return Math.min(100, normCoverage(stock, normTargetUnits))
+}
+
+/**
  * Safety-stock coverage = stock vs the safety-stock floor, as a percentage (uncapped).
  * <100% means the node is below safety stock (critical). 100% = exactly at SS.
  */

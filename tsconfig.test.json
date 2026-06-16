@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "module": "commonjs",
+    "moduleResolution": "node",
+    "types": ["jest"],
+    "esModuleInterop": true
+  },
+  "exclude": ["node_modules"],
+  "include": ["lib/__tests__/**/*.ts", "lib/**/*.ts"]
+}

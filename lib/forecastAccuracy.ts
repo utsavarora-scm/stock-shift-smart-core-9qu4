@@ -24,6 +24,7 @@ function buildRow(key: string, pairs: Pair[]): AccuracyBreakdownRow {
     key,
     forecast_qty: Math.round(f),
     actual_qty: Math.round(a),
+    net_error: Math.round(a - f),
     abs_error: Math.round(absErr),
     wmape_pct: Math.round(wmape(pairs) * 10) / 10,
     bias_pct: Math.round(bias(pairs) * 10) / 10,

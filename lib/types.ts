@@ -484,7 +484,8 @@ export interface NodeStateRow {
   safety_stock_units: number
   norm_units: number
   national_cover_days: number
-  national_sufficient: boolean
+  national_sufficient: boolean  // national ≥ 1.5× norm — used by action planner (prefer transfer over buy)
+  national_excess: boolean      // national ≥ 2× norm — used by loss attribution to suppress buy signal
   viable_transfer: boolean // network surplus exists for this SKU — single source of truth (§7b fix #3)
   open_po_qty: number
   recommended_action: ActionType
@@ -546,6 +547,9 @@ export interface AccuracyBreakdownRow {
   key: string
   forecast_qty: number
   actual_qty: number
+  /** Net signed error: actual_qty − forecast_qty. Small when aggregate totals are close, even if daily errors cancel. */
+  net_error: number
+  /** Sum of |actual_t − forecast_t| across all node-date pairs — used as WMAPE numerator. Can be large even when net_error ≈ 0 due to daily cancellation. */
   abs_error: number
   wmape_pct: number
   bias_pct: number

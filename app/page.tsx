@@ -11,7 +11,7 @@ import { Separator } from '@/components/ui/separator'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Card, CardContent } from '@/components/ui/card'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { LayoutDashboard, List, History, ChevronLeft, ChevronRight, BarChart3, Table, ArrowLeftRight, FlaskConical, Settings2, Activity, Sunrise, AlertTriangle, PackageX, Network, Target } from 'lucide-react'
+import { LayoutDashboard, List, History, ChevronLeft, ChevronRight, BarChart3, Table, ArrowLeftRight, FlaskConical, Settings2, Activity, Sunrise, AlertTriangle, PackageX, Network, Target, Layers } from 'lucide-react'
 import DashboardSection from './sections/DashboardSection'
 import RecommendationsSection from './sections/RecommendationsSection'
 import HistorySection from './sections/HistorySection'
@@ -26,6 +26,7 @@ import ActionCenterSection from './sections/ActionCenterSection'
 import ExcessRadarSection from './sections/ExcessRadarSection'
 import NetworkMapSection from './sections/NetworkMapSection'
 import ForecastAccuracySection from './sections/ForecastAccuracySection'
+import CoverageSection from './sections/CoverageSection'
 import { GlobalFilterBar, type GlobalFilters, EMPTY_FILTERS, deriveFilterOptions, fmtPct, healthClass, coverageClass, wmapeClass, FULFILLMENT_TARGET_PCT } from './sections/commandCenter'
 
 const AGENT_1_ID = 'recommendation-reasoning'
@@ -84,6 +85,7 @@ const NAV_GROUPS = [
     { id: 'briefing', label: 'Briefing', icon: Sunrise },
     { id: 'actions', label: 'Action Center', icon: AlertTriangle },
     { id: 'excess', label: 'Excess Radar', icon: PackageX },
+    { id: 'coverage', label: 'Coverage', icon: Layers },
     { id: 'network', label: 'Network Map', icon: Network },
     { id: 'accuracy', label: 'Forecast Accuracy', icon: Target },
     { id: 'control', label: 'Control Tower', icon: Activity },
@@ -102,7 +104,8 @@ const NAV_GROUPS = [
   ] },
 ]
 // Screens that get the persistent metric strip + global filter bar.
-const COMMAND_CENTER_SCREENS = new Set(['briefing', 'actions', 'excess', 'network', 'accuracy'])
+// Briefing is network-level only (no filter bar). Coverage has its own local filter bar.
+const COMMAND_CENTER_SCREENS = new Set(['actions', 'excess', 'network', 'accuracy'])
 
 const AGENTS = [
   { id: AGENT_1_ID, name: 'Recommendation Reasoning', purpose: 'Generates business reasoning for transfers' },
@@ -539,13 +542,16 @@ export default function Page() {
                 )}
                 <ScrollArea className="flex-1">
                   {screen === 'briefing' && (
-                    <BriefingSection run={currentRun} prevRun={prevRun} runs={runs} recommendations={recommendations} exceptions={exceptions} nodeStates={nodeStates} filters={filters} onNavigate={setScreen} />
+                    <BriefingSection run={currentRun} prevRun={prevRun} runs={runs} recommendations={recommendations} exceptions={exceptions} nodeStates={nodeStates} filters={EMPTY_FILTERS} onNavigate={setScreen} />
                   )}
                   {screen === 'actions' && (
                     <ActionCenterSection run={currentRun} nodeStates={nodeStates} recommendations={recommendations} filters={filters} onNavigate={setScreen} />
                   )}
                   {screen === 'excess' && (
                     <ExcessRadarSection run={currentRun} nodeStates={nodeStates} filters={filters} onNavigate={setScreen} />
+                  )}
+                  {screen === 'coverage' && (
+                    <CoverageSection run={currentRun} nodeStates={nodeStates} onNavigate={setScreen} />
                   )}
                   {screen === 'dashboard' && (
                     <DashboardSection

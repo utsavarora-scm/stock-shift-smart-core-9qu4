@@ -264,22 +264,27 @@ export default function ForecastAccuracySection({ run, runs = [], nodeStates = [
                   <th className="text-left font-medium py-1.5 px-4">{GRAIN_LABEL[grain]}</th>
                   <th className="text-right font-medium py-1.5 px-3">Forecast</th>
                   <th className="text-right font-medium py-1.5 px-3">Actual</th>
-                  <th className="text-right font-medium py-1.5 px-3">Abs error</th>
+                  <th className="text-right font-medium py-1.5 px-3" title="actual − forecast (net signed difference)">Net Δ</th>
+                  <th className="text-right font-medium py-1.5 px-3" title="Σ|actual_t − forecast_t| per day/node — WMAPE numerator; can be large even when Net Δ ≈ 0 due to daily cancellation">Σ|daily Δ|</th>
                   <th className="text-right font-medium py-1.5 px-3">WMAPE</th>
                   <th className="text-right font-medium py-1.5 px-4">Bias</th>
                 </tr>
               </thead>
               <tbody>
-                {breakdown.slice(0, 30).map((r: any) => (
+                {breakdown.slice(0, 30).map((r: any) => {
+                  const netErr = r.net_error ?? (r.actual_qty - r.forecast_qty)
+                  return (
                   <tr key={r.key} className="border-b border-border/50 hover:bg-muted/30">
                     <td className="py-1.5 px-4 font-medium truncate max-w-[14rem]">{r.key}</td>
                     <td className="text-right py-1.5 px-3 tabular-nums text-muted-foreground">{fmtNum(r.forecast_qty)}</td>
                     <td className="text-right py-1.5 px-3 tabular-nums">{fmtNum(r.actual_qty)}</td>
+                    <td className={`text-right py-1.5 px-3 tabular-nums ${netErr > 0 ? 'text-emerald-600' : netErr < 0 ? 'text-red-600' : 'text-muted-foreground'}`}>{netErr > 0 ? '+' : ''}{fmtNum(netErr)}</td>
                     <td className="text-right py-1.5 px-3 tabular-nums text-muted-foreground">{fmtNum(r.abs_error)}</td>
                     <td className={`text-right py-1.5 px-3 tabular-nums font-medium ${wmapeClass(r.wmape_pct ?? 0)}`}>{fmtPct(r.wmape_pct, 0)}</td>
                     <td className={`text-right py-1.5 px-4 tabular-nums font-medium ${biasClass(r.bias_pct ?? 0)}`}>{r.bias_pct > 0 ? '+' : ''}{fmtPct(r.bias_pct, 0)}</td>
                   </tr>
-                ))}
+                  )
+                })}
               </tbody>
             </table>
           )}

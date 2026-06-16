@@ -16,7 +16,7 @@ import {
   type GlobalFilters, matchesFilters, fmtCurrency, fmtNum, fmtPct, healthClass, coverageClass, wmapeClass, biasClass, Sparkline, FULFILLMENT_TARGET_PCT, isLegacyRun, LegacyRunBanner,
 } from './commandCenter'
 import { computeLossAttribution, type LossAttributionDriver } from '@/lib/lossAttribution'
-import { enhanceExceptionSuggestedAction, type EnhancedSuggestedAction, explainLossAttribution, type LossAttributionExplanation } from '@/lib/agenticHelpers'
+import { explainLossAttribution, type LossAttributionExplanation } from '@/lib/agenticHelpers'
 
 interface BriefingProps {
   run: any | null
@@ -42,9 +42,9 @@ function Delta({ value, suffix = 'pp' }: { value?: number; suffix?: string }) {
   )
 }
 
-function Tile({ label, value, sub, delta, valueClass, spark }: { label: string; value: string; sub?: React.ReactNode; delta?: React.ReactNode; valueClass?: string; spark?: number[] }) {
-  return (
-    <Card className="border shadow-none rounded-sm">
+function Tile({ label, value, sub, delta, valueClass, spark, onClick }: { label: string; value: string; sub?: React.ReactNode; delta?: React.ReactNode; valueClass?: string; spark?: number[]; onClick?: () => void }) {
+  const inner = (
+    <Card className={`border shadow-none rounded-sm${onClick ? ' hover:bg-muted/30 transition-colors' : ''}`}>
       <CardContent className="p-4">
         <div className="flex items-start justify-between gap-2">
           <div className="text-[11px] text-muted-foreground mb-1">{label}</div>
@@ -55,6 +55,8 @@ function Tile({ label, value, sub, delta, valueClass, spark }: { label: string; 
       </CardContent>
     </Card>
   )
+  if (onClick) return <button onClick={onClick} className="text-left w-full">{inner}</button>
+  return inner
 }
 
 function GroupHeader({ icon: Icon, title, hint, action }: { icon: any; title: string; hint: string; action?: React.ReactNode }) {
@@ -88,14 +90,17 @@ function CoverageTable({ title, rows }: { title: string; rows: any[] }) {
             </tr>
           </thead>
           <tbody>
-            {sorted.map(r => (
+            {sorted.map(r => {
+              const normPct = Math.min(100, r.norm_coverage_pct ?? 0)
+              const ssPct = Math.min(100, r.ss_coverage_pct ?? 0)
+              return (
               <tr key={r.key} className="border-b border-border/50">
                 <td className="py-1.5 pr-3 font-medium truncate max-w-[10rem]">{r.key}</td>
-                <td className={`text-right py-1.5 px-3 font-medium tabular-nums ${coverageClass(r.norm_coverage_pct ?? 0, 'norm')}`}>{fmtPct(r.norm_coverage_pct, 0)}</td>
-                <td className={`text-right py-1.5 px-3 font-medium tabular-nums ${coverageClass(r.ss_coverage_pct ?? 0, 'ss')}`}>{fmtPct(r.ss_coverage_pct, 0)}</td>
+                <td className={`text-right py-1.5 px-3 font-medium tabular-nums ${coverageClass(normPct, 'norm')}`}>{fmtPct(normPct, 0)}</td>
+                <td className={`text-right py-1.5 px-3 font-medium tabular-nums ${coverageClass(ssPct, 'ss')}`}>{fmtPct(ssPct, 0)}</td>
                 <td className="text-right py-1.5 pl-3 text-muted-foreground tabular-nums">{r.node_count ?? '—'}</td>
               </tr>
-            ))}
+            )})}
           </tbody>
         </table>
       )}
@@ -131,14 +136,6 @@ export default function BriefingSection({ run, prevRun, runs = [], recommendatio
   const excessNodes = useMemo(() => fNodes.filter(n => n.position === 'excess'), [fNodes])
   const excessValue = useMemo(() => excessNodes.reduce((s, n) => s + (n.excess_value || 0), 0), [excessNodes])
   const riskValue = useMemo(() => [...criticalNodes, ...reorderNodes].reduce((s, n) => s + (n.risk_value || 0), 0), [criticalNodes, reorderNodes])
-  const avgAvailability = useMemo(() => {
-    if (filtered) {
-      // Norm-weighted availability across filtered nodes (falls back to run aggregate when unfiltered).
-      const tot = fNodes.reduce((a, n) => { const w = (n.norm_doh || 0) * (n.avg_daily_demand || 0); return { w: a.w + w, x: a.x + (n.availability_pct || 0) * w } }, { w: 0, x: 0 })
-      return tot.w > 0 ? tot.x / tot.w : (run?.availability_pct ?? 0)
-    }
-    return run?.availability_pct ?? 0
-  }, [fNodes, filtered, run])
 
   const queue = useMemo(() => {
     const transfers = fRecs.length
@@ -158,28 +155,7 @@ export default function BriefingSection({ run, prevRun, runs = [], recommendatio
     return [...fExceptions].sort((a, b) => sev(a.severity) - sev(b.severity)).slice(0, 10)
   }, [fExceptions])
 
-  const [enhancedExceptions, setEnhancedExceptions] = useState<Record<string, EnhancedSuggestedAction>>({})
-  const [enhancingExceptions, setEnhancingExceptions] = useState<Set<string>>(new Set())
-
-  const handleEnhanceException = async (e: any) => {
-    const id = e._id || `${e.exception_type}-${e.sku}-${e.node}`
-    if (enhancedExceptions[id] || enhancingExceptions.has(id)) return
-    setEnhancingExceptions(prev => new Set(prev).add(id))
-    // Build minimal context from available exception fields.
-    const context = {
-      dest_projected_doh: (e as any).dest_projected_doh,
-      dest_norm_doh: (e as any).dest_norm_doh,
-      dest_current_stock: (e as any).dest_current_stock,
-      dest_avg_daily_demand: (e as any).dest_avg_daily_demand,
-    }
-    const enhanced = await enhanceExceptionSuggestedAction(e, context)
-    if (enhanced) {
-      setEnhancedExceptions(prev => ({ ...prev, [id]: enhanced }))
-    }
-    setEnhancingExceptions(prev => { const next = new Set(prev); next.delete(id); return next })
-  }
-
-  const lossAttribution = useMemo(() => computeLossAttribution(fNodes, fExceptions), [fNodes, fExceptions])
+  const lossAttribution = useMemo(() => computeLossAttribution(fNodes, fExceptions, fRecs), [fNodes, fExceptions, fRecs])
 
   const [lossExplanation, setLossExplanation] = useState<LossAttributionExplanation | null>(null)
   const [lossExplanationLoading, setLossExplanationLoading] = useState(false)
@@ -207,12 +183,34 @@ export default function BriefingSection({ run, prevRun, runs = [], recommendatio
     )
   }
 
-  // Inventory-position coverage (network, from run aggregates — nodeStates is a filtered subset).
-  const znc = run.zonal_norm_coverage_pct ?? 0
-  const cnc = run.cluster_norm_coverage_pct ?? 0
-  const zsc = run.zonal_ss_coverage_pct ?? 0
-  const csc = run.cluster_ss_coverage_pct ?? 0
+  // Coverage tiles — filter-reactive: zone filter uses pre-computed per-zone rows (SKU-capped);
+  // other filters fall back to node-level capping from fNodes (approximate — excludes healthy
+  // nodes above the volume-guard threshold; prefixed with "~" in the sub-label).
+  const nodeCoverage = (nodes: any[], field: 'norm' | 'ss') => {
+    let met = 0, tot = 0
+    nodes.forEach(n => {
+      const target = field === 'norm' ? (n.norm_units || 0) : (n.safety_stock_units || 0)
+      if (target > 0) { met += Math.min(n.current_stock || 0, target); tot += target }
+    })
+    return tot > 0 ? Math.round((met / tot) * 1000) / 10 : 0
+  }
+  const coverageSource: 'network' | 'zone' | 'approx' = !filtered ? 'network' : filters.zone !== 'all' ? 'zone' : 'approx'
+  const znc = Math.min(100, coverageSource === 'zone'
+    ? (perZoneCoverage.find((r: any) => r.key === filters.zone)?.norm_coverage_pct ?? nodeCoverage(fNodes, 'norm'))
+    : coverageSource === 'approx' ? nodeCoverage(fNodes, 'norm') : (run.zonal_norm_coverage_pct ?? 0))
+  const cnc = Math.min(100, coverageSource === 'zone'
+    ? (() => { const cs = perClusterCoverage.filter((r: any) => r.zone === filters.zone); if (!cs.length) return nodeCoverage(fNodes, 'norm'); return Math.round(cs.reduce((s: number, r: any) => s + (r.norm_coverage_pct ?? 0), 0) / cs.length * 10) / 10 })()
+    : coverageSource === 'approx' ? nodeCoverage(fNodes, 'norm') : (run.cluster_norm_coverage_pct ?? 0))
+  const zsc = Math.min(100, coverageSource === 'zone'
+    ? (perZoneCoverage.find((r: any) => r.key === filters.zone)?.ss_coverage_pct ?? nodeCoverage(fNodes, 'ss'))
+    : coverageSource === 'approx' ? nodeCoverage(fNodes, 'ss') : (run.zonal_ss_coverage_pct ?? 0))
+  const csc = Math.min(100, coverageSource === 'zone'
+    ? (() => { const cs = perClusterCoverage.filter((r: any) => r.zone === filters.zone); if (!cs.length) return nodeCoverage(fNodes, 'ss'); return Math.round(cs.reduce((s: number, r: any) => s + (r.ss_coverage_pct ?? 0), 0) / cs.length * 10) / 10 })()
+    : coverageSource === 'approx' ? nodeCoverage(fNodes, 'ss') : (run.cluster_ss_coverage_pct ?? 0))
+  const coverageSub = coverageSource === 'zone' ? `zone: ${filters.zone}` : coverageSource === 'approx' ? '~ approx · excl. healthy' : undefined
+
   // Post-hoc outcomes (only when actuals.csv was uploaded for this run).
+  // No per-zone/category breakdown is stored — these are network-level aggregates.
   const hasActuals = !!run.has_actuals
   const salesCf = run.sales_cluster_fulfillment_pct ?? 0
   const salesZf = run.sales_zonal_fulfillment_pct ?? 0
@@ -232,28 +230,31 @@ export default function BriefingSection({ run, prevRun, runs = [], recommendatio
 
       {/* ── Inventory Position (now): coverage vs ROP & safety stock ──────────── */}
       <div>
-        <GroupHeader icon={Gauge} title="Inventory Position" hint="stock vs ROP & safety stock · network, now" />
+        <GroupHeader icon={Gauge} title="Inventory Position" hint={coverageSource === 'network' ? 'stock vs ROP & safety stock · network, now' : coverageSource === 'zone' ? `stock vs ROP & safety stock · zone: ${filters.zone}` : 'stock vs ROP & safety stock · filtered (approx)'} />
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <Tile label="Zonal Norm Coverage" value={fmtPct(znc)} valueClass={coverageClass(znc, 'norm')} spark={trend('zonal_norm_coverage_pct')}
-            delta={<Delta value={prevRun ? znc - (prevRun.zonal_norm_coverage_pct ?? 0) : undefined} />}
-            sub={<span className="text-[11px] text-muted-foreground">vs ROP · zonal pooling</span>} />
-          <Tile label="Cluster Norm Coverage" value={fmtPct(cnc)} valueClass={coverageClass(cnc, 'norm')} spark={trend('cluster_norm_coverage_pct')}
-            delta={<Delta value={prevRun ? cnc - (prevRun.cluster_norm_coverage_pct ?? 0) : undefined} />}
-            sub={<span className="text-[11px] text-muted-foreground">vs ROP · cluster-local</span>} />
-          <Tile label="Zonal SS Coverage" value={fmtPct(zsc)} valueClass={coverageClass(zsc, 'ss')} spark={trend('zonal_ss_coverage_pct')}
-            delta={<Delta value={prevRun ? zsc - (prevRun.zonal_ss_coverage_pct ?? 0) : undefined} />}
-            sub={<span className="text-[11px] text-muted-foreground">vs safety stock</span>} />
-          <Tile label="Cluster SS Coverage" value={fmtPct(csc)} valueClass={coverageClass(csc, 'ss')} spark={trend('cluster_ss_coverage_pct')}
-            delta={<Delta value={prevRun ? csc - (prevRun.cluster_ss_coverage_pct ?? 0) : undefined} />}
-            sub={<span className="text-[11px] text-muted-foreground">vs safety stock</span>} />
+          <Tile label="Zonal Norm Coverage" value={fmtPct(znc)} valueClass={coverageClass(znc, 'norm')} spark={coverageSource === 'network' ? trend('zonal_norm_coverage_pct') : undefined}
+            delta={coverageSource === 'network' ? <Delta value={prevRun ? znc - (prevRun.zonal_norm_coverage_pct ?? 0) : undefined} /> : undefined}
+            sub={<span className="text-[11px] text-muted-foreground">{coverageSub ?? 'vs ROP · zonal pooling'}</span>} />
+          <Tile label="Cluster Norm Coverage" value={fmtPct(cnc)} valueClass={coverageClass(cnc, 'norm')} spark={coverageSource === 'network' ? trend('cluster_norm_coverage_pct') : undefined}
+            delta={coverageSource === 'network' ? <Delta value={prevRun ? cnc - (prevRun.cluster_norm_coverage_pct ?? 0) : undefined} /> : undefined}
+            sub={<span className="text-[11px] text-muted-foreground">{coverageSub ?? 'vs ROP · cluster-local'}</span>} />
+          <Tile label="Zonal SS Coverage" value={fmtPct(zsc)} valueClass={coverageClass(zsc, 'ss')} spark={coverageSource === 'network' ? trend('zonal_ss_coverage_pct') : undefined}
+            delta={coverageSource === 'network' ? <Delta value={prevRun ? zsc - (prevRun.zonal_ss_coverage_pct ?? 0) : undefined} /> : undefined}
+            sub={<span className="text-[11px] text-muted-foreground">{coverageSub ?? 'vs safety stock'}</span>} />
+          <Tile label="Cluster SS Coverage" value={fmtPct(csc)} valueClass={coverageClass(csc, 'ss')} spark={coverageSource === 'network' ? trend('cluster_ss_coverage_pct') : undefined}
+            delta={coverageSource === 'network' ? <Delta value={prevRun ? csc - (prevRun.cluster_ss_coverage_pct ?? 0) : undefined} /> : undefined}
+            sub={<span className="text-[11px] text-muted-foreground">{coverageSub ?? 'vs safety stock'}</span>} />
         </div>
         <div className="grid grid-cols-2 lg:grid-cols-3 gap-3 mt-3">
-          <Tile label="Availability vs Norm" value={fmtPct(avgAvailability)} valueClass={healthClass(avgAvailability)}
-            sub={filtered ? <span className="text-[11px] text-muted-foreground">filtered</span> : <span className="text-[11px] text-muted-foreground">norm-weighted</span>} />
           <Tile label="Critical (below SS)" value={fmtNum(criticalNodes.length)} valueClass={criticalNodes.length > 0 ? 'text-red-600' : ''}
-            sub={<span className="text-[11px] text-muted-foreground">{fmtNum(reorderNodes.length)} replenish · {fmtCurrency(riskValue)} at risk</span>} />
+            sub={<span className="text-[11px] text-muted-foreground">{fmtNum(reorderNodes.length)} replenish</span>}
+            onClick={() => onNavigate('actions')} />
           <Tile label="Excess Value" value={fmtCurrency(excessValue)}
-            sub={<span className="text-[11px] text-muted-foreground">{excessNodes.length} nodes</span>} />
+            sub={<span className="text-[11px] text-muted-foreground">{excessNodes.length} nodes</span>}
+            onClick={() => onNavigate('excess')} />
+          <Tile label="At-Risk Value" value={fmtCurrency(riskValue)}
+            sub={<span className="text-[11px] text-muted-foreground">critical + replenish nodes</span>}
+            onClick={() => onNavigate('actions')} />
         </div>
       </div>
 
@@ -271,15 +272,15 @@ export default function BriefingSection({ run, prevRun, runs = [], recommendatio
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <Tile label="Cluster Sales Fulfillment" value={fmtPct(salesCf)} valueClass={healthClass(salesCf)} spark={trend('sales_cluster_fulfillment_pct')}
               delta={<Delta value={prevRun ? salesCf - (prevRun.sales_cluster_fulfillment_pct ?? 0) : undefined} />}
-              sub={<span className="text-[11px] text-muted-foreground">demand met same-cluster</span>} />
+              sub={<span className="text-[11px] text-muted-foreground">{filtered ? 'network · unfiltered' : 'demand met same-cluster'}</span>} />
             <Tile label="Zonal Sales Fulfillment" value={fmtPct(salesZf)} valueClass={healthClass(salesZf)} spark={trend('sales_zonal_fulfillment_pct')}
               delta={<Delta value={prevRun ? salesZf - (prevRun.sales_zonal_fulfillment_pct ?? 0) : undefined} />}
-              sub={<span className="text-[11px] text-muted-foreground">target {FULFILLMENT_TARGET_PCT}%</span>} />
+              sub={<span className="text-[11px] text-muted-foreground">{filtered ? 'network · unfiltered' : `target ${FULFILLMENT_TARGET_PCT}%`}</span>} />
             <Tile label="Forecast WMAPE" value={fmtPct(wmapeVal)} valueClass={wmapeClass(wmapeVal)} spark={trend('wmape_pct')}
               delta={<Delta value={prevRun?.has_actuals ? wmapeVal - (prevRun.wmape_pct ?? 0) : undefined} />}
-              sub={<span className="text-[11px] text-muted-foreground">lower is better</span>} />
+              sub={<span className="text-[11px] text-muted-foreground">{filtered ? 'network · unfiltered' : 'lower is better'}</span>} />
             <Tile label="Forecast Bias" value={`${biasVal > 0 ? '+' : ''}${biasVal.toFixed(1)}%`} valueClass={biasClass(biasVal)} spark={trend('bias_pct')}
-              sub={<span className="text-[11px] text-muted-foreground">{biasVal > 0.5 ? 'over-forecasting' : biasVal < -0.5 ? 'under-forecasting' : 'well-calibrated'}</span>} />
+              sub={<span className="text-[11px] text-muted-foreground">{filtered ? 'network · unfiltered' : biasVal > 0.5 ? 'over-forecasting' : biasVal < -0.5 ? 'under-forecasting' : 'well-calibrated'}</span>} />
           </div>
         ) : (
           <AwaitingActuals onNavigate={onNavigate} />
@@ -313,12 +314,20 @@ export default function BriefingSection({ run, prevRun, runs = [], recommendatio
         <CardContent className="p-4 pt-0">
           {perZoneCoverage.length === 0 && perClusterCoverage.length === 0 ? (
             <p className="text-xs text-muted-foreground">No coverage rollup in this run — re-run in Data &amp; Run to populate.</p>
-          ) : (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-              <CoverageTable title="By Zone" rows={perZoneCoverage} />
-              <CoverageTable title="By Cluster" rows={perClusterCoverage} />
-            </div>
-          )}
+          ) : (() => {
+            const filteredZoneCoverage = filters.zone !== 'all'
+              ? perZoneCoverage.filter((r: any) => r.key === filters.zone || r.zone === filters.zone)
+              : perZoneCoverage
+            const filteredClusterCoverage = filters.zone !== 'all'
+              ? perClusterCoverage.filter((r: any) => r.zone === filters.zone)
+              : perClusterCoverage
+            return (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                <CoverageTable title="By Zone" rows={filteredZoneCoverage} />
+                <CoverageTable title="By Cluster" rows={filteredClusterCoverage} />
+              </div>
+            )
+          })()}
           {zones.length > 0 && (
             <p className="text-[11px] text-muted-foreground mt-3">Norm coverage = stock ÷ ROP (holding norm). Safety-stock coverage = stock ÷ safety stock; below 100% means a node is under its safety floor. Headline tiles pool surplus within the scope (zonal ≥ cluster).</p>
           )}
@@ -327,19 +336,21 @@ export default function BriefingSection({ run, prevRun, runs = [], recommendatio
 
       {/* Loss-attribution waterfall (PRD §7.4) */}
       <Card className="border shadow-none rounded-sm">
-        <CardHeader className="pb-2 flex flex-row items-center justify-between">
-          <CardTitle className="text-sm font-semibold flex items-center gap-2">
-            <BarChart2 className="w-4 h-4" />Loss Attribution — why demand was missed
-          </CardTitle>
-          {lossAttribution.drivers.length > 0 && (
-            <button
-              onClick={handleExplainLossAttribution}
-              disabled={lossExplanationLoading}
-              className="inline-flex items-center gap-1 text-[10px] text-primary hover:underline disabled:opacity-50"
-            >
-              {lossExplanationLoading ? <><Loader2 className="w-3 h-3 animate-spin" />Analyzing...</> : <><Sparkles className="w-3 h-3" />Explain drivers</>}
-            </button>
-          )}
+        <CardHeader className="pb-2">
+          <div className="flex items-center justify-between">
+            <CardTitle className="text-sm font-semibold flex items-center gap-2">
+              <BarChart2 className="w-4 h-4" />Loss Attribution — why demand was missed
+            </CardTitle>
+            {lossAttribution.drivers.length > 0 && (
+              <button
+                onClick={handleExplainLossAttribution}
+                disabled={lossExplanationLoading}
+                className="inline-flex items-center gap-1 text-[10px] text-primary hover:underline disabled:opacity-50"
+              >
+                {lossExplanationLoading ? <><Loader2 className="w-3 h-3 animate-spin" />Analyzing...</> : <><Sparkles className="w-3 h-3" />Explain drivers</>}
+              </button>
+            )}
+          </div>
         </CardHeader>
         <CardContent className="p-4 pt-0">
           {lossAttribution.drivers.length === 0 ? (
@@ -359,7 +370,7 @@ export default function BriefingSection({ run, prevRun, runs = [], recommendatio
                     </div>
                     <div className="w-full h-1.5 bg-muted rounded-full overflow-hidden">
                       <div
-                        className={`h-full rounded-full ${d.type === 'no_feasible_source' ? 'bg-red-500' : d.type === 'vendor_unavailable' ? 'bg-orange-500' : d.type === 'capacity_block' ? 'bg-amber-500' : d.type === 'po_delay' ? 'bg-blue-500' : 'bg-muted-foreground/40'}`}
+                        className={`h-full rounded-full ${d.type === 'transfer_feasible' ? 'bg-emerald-500' : d.type === 'buy_required' ? 'bg-red-500' : d.type === 'schedule_pending' ? 'bg-blue-500' : d.type === 'capacity_blocked' ? 'bg-amber-500' : 'bg-muted-foreground/40'}`}
                         style={{ width: `${Math.min(100, d.pct_of_miss)}%` }}
                       />
                     </div>
@@ -399,10 +410,10 @@ export default function BriefingSection({ run, prevRun, runs = [], recommendatio
         </CardContent>
       </Card>
 
-      {/* Top exceptions */}
+      {/* Decision Queue — top exceptions mapped to required planner decisions */}
       <Card className="border shadow-none rounded-sm">
         <CardHeader className="pb-2 flex flex-row items-center justify-between">
-          <CardTitle className="text-sm font-semibold">Top Exceptions Needing a Decision</CardTitle>
+          <CardTitle className="text-sm font-semibold">Decision Queue</CardTitle>
           <button onClick={() => onNavigate('actions')} className="text-[11px] text-primary hover:underline">Open Action Center</button>
         </CardHeader>
         <CardContent className="p-0">
@@ -414,46 +425,49 @@ export default function BriefingSection({ run, prevRun, runs = [], recommendatio
                 <tr className="text-muted-foreground border-y border-border">
                   <th className="text-left font-medium py-1.5 px-4">SKU</th>
                   <th className="text-left font-medium py-1.5 px-2">Node</th>
-                  <th className="text-left font-medium py-1.5 px-2">Type</th>
                   <th className="text-left font-medium py-1.5 px-2">Severity</th>
-                  <th className="text-left font-medium py-1.5 px-4">Why</th>
-                  <th className="text-left font-medium py-1.5 px-2">Action</th>
+                  <th className="text-left font-medium py-1.5 px-2">Signal</th>
+                  <th className="text-left font-medium py-1.5 px-2">Decision Required</th>
+                  <th className="text-left font-medium py-1.5 px-4">Action</th>
                 </tr>
               </thead>
               <tbody>
                 {topExceptions.map((e, i) => {
-                  const exId = e._id || `${e.exception_type}-${e.sku}-${e.node}`
-                  const enhanced = enhancedExceptions[exId]
-                  const isEnhancing = enhancingExceptions.has(exId)
+                  const exType = e.exception_type || e.insight_type || ''
+                  const hasRec = fRecs.some((r: any) => r.dest_node === e.node && r.sku === e.sku)
+                  const hasOpenPo = (e.open_po_qty || 0) > 0
+                  // Map exception type → planner decision
+                  let decision = 'Escalate'
+                  let decisionClass = 'text-muted-foreground'
+                  let actionScreen = 'actions'
+                  if (exType === 'no_feasible_source' && !hasOpenPo && !hasRec) {
+                    decision = 'Raise PO'; decisionClass = 'text-red-600 font-medium'; actionScreen = 'actions'
+                  } else if (exType === 'no_feasible_source' && hasRec) {
+                    decision = 'Initiate Transfer'; decisionClass = 'text-primary font-medium'; actionScreen = 'actions'
+                  } else if (exType === 'high_risk_sku' && hasRec) {
+                    decision = 'Initiate Transfer'; decisionClass = 'text-primary font-medium'; actionScreen = 'actions'
+                  } else if (exType === 'high_risk_sku') {
+                    decision = 'Raise PO'; decisionClass = 'text-red-600 font-medium'; actionScreen = 'actions'
+                  } else if (hasOpenPo) {
+                    decision = 'Schedule Appointment'; decisionClass = 'text-blue-600 font-medium'; actionScreen = 'actions'
+                  } else if (exType === 'circular_risk') {
+                    decision = 'Review Routing'; decisionClass = 'text-amber-600 font-medium'; actionScreen = 'recommendations'
+                  } else if (exType === 'excess_transfer') {
+                    decision = 'Redeploy'; decisionClass = 'text-emerald-600 font-medium'; actionScreen = 'excess'
+                  }
                   return (
                     <tr key={e._id || i} className="border-b border-border/50 hover:bg-muted/30">
                       <td className="py-1.5 px-4 font-mono text-[11px]">{e.sku || '—'}</td>
                       <td className="py-1.5 px-2">{e.node || '—'}</td>
-                      <td className="py-1.5 px-2">{(e.exception_type || e.insight_type || '').replace(/_/g, ' ')}</td>
                       <td className="py-1.5 px-2">
                         <Badge variant="outline" className={`text-[10px] ${String(e.severity).toLowerCase() === 'critical' ? 'border-red-300 text-red-600' : String(e.severity).toLowerCase() === 'high' ? 'border-amber-300 text-amber-600' : ''}`}>{e.severity || 'info'}</Badge>
                       </td>
-                      <td className="py-1.5 px-4 text-muted-foreground max-w-md truncate">{e.description || '—'}</td>
-                      <td className="py-1.5 px-2">
-                        {enhanced ? (
-                          <div className="max-w-[16rem]">
-                            <p className="text-xs font-medium text-foreground">{enhanced.suggested_action}</p>
-                            <p className="text-[10px] text-muted-foreground mt-0.5">{enhanced.rationale}</p>
-                            {enhanced.next_steps.length > 0 && (
-                              <ul className="text-[10px] text-muted-foreground mt-0.5 list-disc ml-3">
-                                {enhanced.next_steps.map((step, idx) => <li key={idx}>{step}</li>)}
-                              </ul>
-                            )}
-                          </div>
-                        ) : (
-                          <button
-                            onClick={() => handleEnhanceException(e)}
-                            disabled={isEnhancing}
-                            className="inline-flex items-center gap-1 text-[10px] text-primary hover:underline disabled:opacity-50"
-                          >
-                            {isEnhancing ? <><Loader2 className="w-3 h-3 animate-spin" />Enhancing...</> : <><Sparkles className="w-3 h-3" />Enhance</>}
-                          </button>
-                        )}
+                      <td className="py-1.5 px-2 text-muted-foreground">{exType.replace(/_/g, ' ')}</td>
+                      <td className={`py-1.5 px-2 ${decisionClass}`}>{decision}</td>
+                      <td className="py-1.5 px-4">
+                        <button onClick={() => onNavigate(actionScreen)} className="text-[10px] text-primary hover:underline flex items-center gap-1">
+                          Go <ArrowRight className="w-3 h-3" />
+                        </button>
                       </td>
                     </tr>
                   )

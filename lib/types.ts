@@ -1,3 +1,5 @@
+import type { OverrideReasonCode } from './overrideReasons'
+
 export interface ClusterRow   { node_id: string; node_name: string; node_type: string; cluster_id: string; latitude?: string; longitude?: string; zone?: string; tier?: string; parent_node_id?: string }
 export interface InventoryRow { node_id: string; sku: string; current_stock: string; _row?: number }
 export interface NormRow      { node_id: string; sku: string; min_doh: string }
@@ -77,6 +79,43 @@ export interface ValueNode {
   }
 
   trust: ValueNodeTrust
+}
+
+// ── Override / disposition capture (Step 4 — §7.7 learning-loop capture half) ───
+
+/**
+ * A single corrected input behind an override. `leaf_id` references a Step-3 ValueNode leaf
+ * (`${node}@${sku}:${role}`, e.g. "LKO@SKU-123:avg_daily_demand") — the thing nothing captures today.
+ */
+export interface InputCorrection {
+  leaf_id: string
+  role: string
+  old_value: number | string
+  new_value: number | string
+  source?: string
+}
+
+export type DispositionKind = 'approved' | 'overridden' | 'dropped'
+
+/**
+ * One planner decision on one recommendation. Append-only audit event (Disposition model).
+ * system_value is the engine number (rec.transfer_qty) and is never derived here; recomputed_value is
+ * stored ONLY if the caller passes it (Step 5 computes it — Step 4 performs NO recompute).
+ */
+export interface DispositionRecord {
+  run_id: string
+  recommendation_id: string
+  sku: string
+  node?: string
+  system_value: number
+  disposition: DispositionKind
+  override_value?: number
+  reason_code?: OverrideReasonCode
+  note?: string
+  input_corrections?: InputCorrection[]
+  recomputed_value?: number
+  disposed_by?: string
+  disposed_at: string
 }
 
 export interface ParsedInputs {
@@ -498,6 +537,10 @@ export interface Recommendation {
   reversibility?: 'reversible' | 'partially_reversible' | 'irreversible'
   value?: number
   auto_execute_eligible?: boolean
+  // Learning loop (PRD §7.7) — legacy free-text capture on the rec doc (models/Recommendation.ts).
+  // Structured capture lives on DispositionRecord below; these are reconciled here for the model↔interface drift.
+  disposition_reason?: string
+  disposition_note?: string
 }
 
 /** Why-this/why-not trace attached to every recommendation (PRD §7.5). */

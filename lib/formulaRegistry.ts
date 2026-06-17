@@ -54,4 +54,10 @@ export const FORMULA_REGISTRY: Record<string, FormulaRegistryEntry> = {
     philosophy: 'Net purchase toward S, net of an open PO — avoids double-ordering.',
     assumptions: [],
   },
+  transfer_qty: {
+    name: 'Transfer Qty',
+    formula_human: 'clamp(min_transfer_qty, shortfall_qty, source_surplus)',
+    philosophy: 'Move only what the destination is short, never more than the chosen source can spare without itself falling below norm.',
+    assumptions: ['source surplus measured post-transfer; chosen by lead time then surplus'],
+  },
 }

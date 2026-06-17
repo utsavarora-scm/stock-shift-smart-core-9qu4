@@ -8,6 +8,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 The app was originally scaffolded by Lyzr Architect and later migrated to a local stack (OpenRouter + plain Mongoose) using Kimi Code. Some Lyzr-era scaffolding still exists in the tree but is unused — see "Stale references" below.
 
+> **Active workstream: X-Ray Vision (Glass-Box Planning) — next headline milestone (Phase 1.5).** Before touching `lib/metrics.ts`, `lib/decisionBrief.ts`, `lib/lossAttribution.ts`, or the rebalancer, read [docs/feature-spec-xray.md](docs/feature-spec-xray.md) and the "X-Ray Vision" section at the end of this file. **Current PRD: [docs/prd-v3.md](docs/prd-v3.md)** (supersedes prd-v2; §2 is the implementation-status audit, §9 the sequencing rationale, §12 the build-now steps). Rationale: [docs/gap-analysis-addendum.md](docs/gap-analysis-addendum.md). The Phase-0/1 foundations X-Ray builds on are **already implemented** — extend them, do not rebuild.
+
 ## Commands
 
 ```bash
@@ -18,7 +20,7 @@ npm run start      # production server on port 3333
 npm run lint       # next lint
 ```
 
-No test framework is configured. There are no `*.test.*` / `*.spec.*` files.
+Tests run via Jest (ts-jest): `npm test`. Test files live in `lib/__tests__/*.test.ts` (e.g. `metrics.test.ts`, `forecastAccuracy.test.ts`). Add a test alongside any new `lib/` logic.
 
 ## Required env vars
 
@@ -98,3 +100,23 @@ The repo has scaffolding from the original Lyzr template that is **not used** by
 
 - **Netlify**: `@netlify/plugin-nextjs`, build `npm run build`, publish `.next` (see [netlify.toml](netlify.toml)).
 - **Docker**: multi-stage `node:20-alpine`, runs as non-root `nextjs` user on port 3333 with `HOSTNAME=0.0.0.0` (see [Dockerfile](Dockerfile)). Requires Next.js standalone output.
+
+---
+
+## X-Ray Vision / Glass-Box Planning
+
+Full spec: [docs/feature-spec-xray.md](docs/feature-spec-xray.md). This section is the always-loaded summary — the spec is the source of truth.
+
+**What it is.** Every number on screen becomes drillable to its formula, its inputs (recursively, down to raw cells), and the **provenance + trust** of each input — so planners stop shadow-calculating in spreadsheets. The trust is ~90% in the input/provenance layer, ~10% in the formula. It is an **upgrade of existing modules** (`lib/metrics.ts`, `lib/decisionBrief.ts`, `lib/lossAttribution.ts`, `lib/forecastAccuracy.ts`), **not** a new parallel system — read those files before designing anything.
+
+**Invariants — do not violate:**
+
+1. **Explanation is a byproduct of the SAME computation that produces the number — never a second code path that re-derives it.** A node's `value` MUST equal the number the UI renders. One mismatch destroys the feature's entire purpose (trust). This invariant is covered by a mandatory test (below).
+2. **Numbers come from deterministic tools; the LLM never computes a binding number.** The LLM only narrates the computed node, answers questions grounded in it, and explains anomalies. Every quantity in any LLM sentence must be traceable to a field on the node.
+3. **Trust lives at the leaves.** Drill-down bottoms out at a raw input carrying provenance + trust signals (freshness / completeness / anomaly / configuration), not at a formula.
+4. **Do not change the rebalancer priority formula** (`shortfallSeverity*0.5 + demandVelocity*0.3 - ltPenalty*0.2`). For `binding_constraint`, expose the rejection reason as **output instrumentation only**.
+5. **Freshness / "stale input" signals require run-over-run history.** Until that exists, `freshness = "unknown"` — never fabricate a freshness signal.
+
+**Build order — do not skip ahead** (full steps in [docs/prd-v3.md](docs/prd-v3.md) §12): **(1) provenance capture at ingest** (retain `{source_file, row, uploaded_at, edited_by?, is_default}` per parsed value — the real precursor; X-Ray's trust payload is hollow without it) → **(2) ValueNode foundation** (type + `node()` builder + trust evaluators; reuse the existing data-quality flags for `anomalyScan`, `freshness → "unknown"` until run history) → **(3) express the existing DecisionBrief as the PO ValueNode tree** → **(4) override capture** (PRD §7.7 half, so two-way audit can log) → **(5) X-Ray UI on the Action Center PO row only** → measure, then generalize. The **one-number wedge = the PO/transfer recommendation only**. Do **not** X-ray all screens at once, and do **not** big-bang-refactor `metrics.ts`.
+
+**Per-change discipline:** plan before code; deliver diffs, not prose summaries; add a Jest test per chunk (`npm test`). The **mandatory guardrail test** asserts `node.value === the value the screen renders` for the wedge number. Reuses the v2 Phase-0 foundations — see spec §11 for the file-by-file mapping.

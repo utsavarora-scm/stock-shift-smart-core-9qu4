@@ -11,7 +11,7 @@ import { Separator } from '@/components/ui/separator'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Card, CardContent } from '@/components/ui/card'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { LayoutDashboard, List, History, ChevronLeft, ChevronRight, BarChart3, Table, ArrowLeftRight, FlaskConical, Settings2, Activity, Sunrise, AlertTriangle, PackageX, Network, Target, Layers } from 'lucide-react'
+import { LayoutDashboard, List, History, ChevronLeft, ChevronRight, BarChart3, Table, ArrowLeftRight, FlaskConical, Settings2, Activity, Sunrise, AlertTriangle, PackageX, Target, Layers } from 'lucide-react'
 import DashboardSection from './sections/DashboardSection'
 import RecommendationsSection from './sections/RecommendationsSection'
 import HistorySection from './sections/HistorySection'
@@ -24,7 +24,6 @@ import ControlTowerSection from './sections/ControlTowerSection'
 import BriefingSection from './sections/BriefingSection'
 import ActionCenterSection from './sections/ActionCenterSection'
 import ExcessRadarSection from './sections/ExcessRadarSection'
-import NetworkMapSection from './sections/NetworkMapSection'
 import ForecastAccuracySection from './sections/ForecastAccuracySection'
 import CoverageSection from './sections/CoverageSection'
 import { GlobalFilterBar, type GlobalFilters, EMPTY_FILTERS, deriveFilterOptions, fmtPct, healthClass, coverageClass, wmapeClass, FULFILLMENT_TARGET_PCT } from './sections/commandCenter'
@@ -86,7 +85,6 @@ const NAV_GROUPS = [
     { id: 'actions', label: 'Action Center', icon: AlertTriangle },
     { id: 'excess', label: 'Excess Radar', icon: PackageX },
     { id: 'coverage', label: 'Coverage', icon: Layers },
-    { id: 'network', label: 'Network Map', icon: Network },
     { id: 'accuracy', label: 'Forecast Accuracy', icon: Target },
     { id: 'control', label: 'Control Tower', icon: Activity },
   ] },
@@ -105,7 +103,7 @@ const NAV_GROUPS = [
 ]
 // Screens that get the persistent metric strip + global filter bar.
 // Briefing is network-level only (no filter bar). Coverage has its own local filter bar.
-const COMMAND_CENTER_SCREENS = new Set(['actions', 'excess', 'network', 'accuracy'])
+const COMMAND_CENTER_SCREENS = new Set(['actions', 'excess', 'accuracy'])
 
 const AGENTS = [
   { id: AGENT_1_ID, name: 'Recommendation Reasoning', purpose: 'Generates business reasoning for transfers' },
@@ -585,9 +583,6 @@ export default function Page() {
                   )}
                   {screen === 'control' && (
                     <ControlTowerSection currentRunId={currentRunId} recommendations={recommendations} insights={exceptions} />
-                  )}
-                  {screen === 'network' && (
-                    <NetworkMapSection run={currentRun} nodeStates={nodeStates} recommendations={recommendations} filters={filters} onNavigate={setScreen} />
                   )}
                   {screen === 'accuracy' && (
                     <ForecastAccuracySection run={currentRun} runs={runs} nodeStates={nodeStates} filters={filters} onNavigate={setScreen} model={model} />

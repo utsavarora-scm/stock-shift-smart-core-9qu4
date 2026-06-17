@@ -11,7 +11,7 @@ import React, { useMemo, useState } from 'react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { ArrowRight, TrendingUp, TrendingDown, Minus, PackageX, ShoppingCart, Ban, RefreshCw, Boxes, AlertTriangle, Truck, Layers, BarChart2, Gauge, Target, Sparkles, Loader2 } from 'lucide-react'
+import { ArrowRight, TrendingUp, TrendingDown, Minus, PackageX, ShoppingCart, Ban, RefreshCw, Boxes, AlertTriangle, Truck, BarChart2, Gauge, Target, Sparkles, Loader2 } from 'lucide-react'
 import {
   type GlobalFilters, matchesFilters, fmtCurrency, fmtNum, fmtPct, healthClass, coverageClass, wmapeClass, biasClass, Sparkline, FULFILLMENT_TARGET_PCT, isLegacyRun, LegacyRunBanner,
 } from './commandCenter'
@@ -72,41 +72,6 @@ function GroupHeader({ icon: Icon, title, hint, action }: { icon: any; title: st
   )
 }
 
-function CoverageTable({ title, rows }: { title: string; rows: any[] }) {
-  const sorted = [...rows].sort((a, b) => (a.norm_coverage_pct ?? 0) - (b.norm_coverage_pct ?? 0))
-  return (
-    <div>
-      <div className="text-[11px] font-medium text-muted-foreground mb-1.5">{title}</div>
-      {sorted.length === 0 ? (
-        <p className="text-xs text-muted-foreground">No rows.</p>
-      ) : (
-        <table className="text-xs w-full">
-          <thead>
-            <tr className="text-muted-foreground border-b border-border">
-              <th className="text-left font-medium py-1.5 pr-3">{title === 'By Zone' ? 'Zone' : 'Cluster'}</th>
-              <th className="text-right font-medium py-1.5 px-3">Norm Cov.</th>
-              <th className="text-right font-medium py-1.5 px-3">SS Cov.</th>
-              <th className="text-right font-medium py-1.5 pl-3">Nodes</th>
-            </tr>
-          </thead>
-          <tbody>
-            {sorted.map(r => {
-              const normPct = Math.min(100, r.norm_coverage_pct ?? 0)
-              const ssPct = Math.min(100, r.ss_coverage_pct ?? 0)
-              return (
-              <tr key={r.key} className="border-b border-border/50">
-                <td className="py-1.5 pr-3 font-medium truncate max-w-[10rem]">{r.key}</td>
-                <td className={`text-right py-1.5 px-3 font-medium tabular-nums ${coverageClass(normPct, 'norm')}`}>{fmtPct(normPct, 0)}</td>
-                <td className={`text-right py-1.5 px-3 font-medium tabular-nums ${coverageClass(ssPct, 'ss')}`}>{fmtPct(ssPct, 0)}</td>
-                <td className="text-right py-1.5 pl-3 text-muted-foreground tabular-nums">{r.node_count ?? '—'}</td>
-              </tr>
-            )})}
-          </tbody>
-        </table>
-      )}
-    </div>
-  )
-}
 
 function AwaitingActuals({ onNavigate }: { onNavigate: (s: string) => void }) {
   return (
@@ -148,7 +113,6 @@ export default function BriefingSection({ run, prevRun, runs = [], recommendatio
   const zoneTier = run?.zone_rollups?.zone_tier_availability || []
   const perZoneCoverage = run?.zone_rollups?.per_zone_coverage || []
   const perClusterCoverage = run?.zone_rollups?.per_cluster_coverage || []
-  const zones: string[] = useMemo(() => Array.from(new Set(zoneTier.map((z: any) => z.zone))).sort() as string[], [zoneTier])
 
   const topExceptions = useMemo(() => {
     const sev = (s: string) => ({ critical: 0, high: 1, medium: 2, low: 3 }[String(s).toLowerCase()] ?? 4)
@@ -307,32 +271,6 @@ export default function BriefingSection({ run, prevRun, runs = [], recommendatio
           </CardContent>
         </Card>
       </div>
-
-      {/* Inventory coverage by zone & cluster (norm = ROP, and safety stock) */}
-      <Card className="border shadow-none rounded-sm">
-        <CardHeader className="pb-2"><CardTitle className="text-sm font-semibold flex items-center gap-2"><Layers className="w-4 h-4" />Inventory Coverage — stock vs ROP &amp; safety stock</CardTitle></CardHeader>
-        <CardContent className="p-4 pt-0">
-          {perZoneCoverage.length === 0 && perClusterCoverage.length === 0 ? (
-            <p className="text-xs text-muted-foreground">No coverage rollup in this run — re-run in Data &amp; Run to populate.</p>
-          ) : (() => {
-            const filteredZoneCoverage = filters.zone !== 'all'
-              ? perZoneCoverage.filter((r: any) => r.key === filters.zone || r.zone === filters.zone)
-              : perZoneCoverage
-            const filteredClusterCoverage = filters.zone !== 'all'
-              ? perClusterCoverage.filter((r: any) => r.zone === filters.zone)
-              : perClusterCoverage
-            return (
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-                <CoverageTable title="By Zone" rows={filteredZoneCoverage} />
-                <CoverageTable title="By Cluster" rows={filteredClusterCoverage} />
-              </div>
-            )
-          })()}
-          {zones.length > 0 && (
-            <p className="text-[11px] text-muted-foreground mt-3">Norm coverage = stock ÷ ROP (holding norm). Safety-stock coverage = stock ÷ safety stock; below 100% means a node is under its safety floor. Headline tiles pool surplus within the scope (zonal ≥ cluster).</p>
-          )}
-        </CardContent>
-      </Card>
 
       {/* Loss-attribution waterfall (PRD §7.4) */}
       <Card className="border shadow-none rounded-sm">

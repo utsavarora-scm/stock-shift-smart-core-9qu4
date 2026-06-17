@@ -1,10 +1,83 @@
 export interface ClusterRow   { node_id: string; node_name: string; node_type: string; cluster_id: string; latitude?: string; longitude?: string; zone?: string; tier?: string; parent_node_id?: string }
-export interface InventoryRow { node_id: string; sku: string; current_stock: string }
+export interface InventoryRow { node_id: string; sku: string; current_stock: string; _row?: number }
 export interface NormRow      { node_id: string; sku: string; min_doh: string }
-export interface ForecastRow  { node_id: string; sku: string; date: string; forecast_qty: string }
+export interface ForecastRow  { node_id: string; sku: string; date: string; forecast_qty: string; _row?: number }
 export interface LeadTimeRow  { source_node_id: string; dest_node_id: string; lead_time_days: string }
 /** Realized demand (actual sales) per (node, sku, date) — optional advanced input enabling post-hoc fulfillment + WMAPE/bias. */
 export interface ActualsRow   { node_id: string; sku: string; date: string; actual_qty: string }
+
+// ── Provenance + X-Ray types ──────────────────────────────────────────────────
+
+/** Per-field provenance captured at ingest. row is 1-based (header = 1, first data = 2). */
+export interface InputProvenance {
+  source_file: string
+  row?: number
+  uploaded_at?: string  // ISO; undefined until the UI step threads it through
+  edited_by?: string
+  is_default?: boolean  // true = system-generated default, not a value from the CSV
+}
+
+/** Per-file metadata supplied at upload time; keyed by filename. */
+export interface InputManifest {
+  files: Record<string, { uploaded_at: string; edited_by?: string }>
+}
+
+export interface AnomalyFlag {
+  kind: 'outlier' | 'stale' | 'missing_window' | 'default_used' | 'unit_mismatch' | 'config_suspect'
+  severity: 'info' | 'warn' | 'block'
+  detail: string
+}
+
+export interface ValueNodeRef {
+  role: string      // e.g. "avg_daily_demand", "lead_time_days"
+  node_id: string   // references another ValueNode's id
+}
+
+export interface ValueNodeTrust {
+  freshness: 'fresh' | 'aging' | 'stale' | 'unknown'
+  completeness: 'real' | 'derived' | 'defaulted' | 'unmapped'
+  anomaly_flags: AnomalyFlag[]
+  confidence: number  // 0–1, always set via capConfidenceByFlags()
+}
+
+/**
+ * Every displayed value becomes a ValueNode. Three kinds:
+ *   Internal  — formula_id + inputs[] (computed; no provenance)
+ *   Leaf      — provenance + trust (raw input terminal; no formula_id, no inputs[])
+ *   Decision  — internal + alternatives[] + decision_path (the DecisionBrief as a node)
+ *
+ * id format: "${nodeId}@${sku}:${metricName}"  e.g. "LKO@SKU-123:projected_doh"
+ * Config constants (no node/sku): "config:review_freq_days"
+ */
+export interface ValueNode {
+  id: string
+  label: string
+  value: number | string
+  unit?: string
+
+  // Internal nodes
+  formula_id?: string
+  formula_human?: string
+  formula_ref?: string   // key into FORMULA_REGISTRY
+  thresholds?: Record<string, number>
+  inputs?: ValueNodeRef[]
+
+  // Leaf nodes
+  provenance?: InputProvenance
+
+  // Decision nodes
+  alternatives?: Array<{
+    action_type: string; feasible_qty: number; action_cost?: number
+    net_benefit?: number; arrival_date?: string
+  }>
+  decision_path?: string[]
+  counterfactual?: {
+    if_no_action: { description: string; severity: string }
+    sensitivity?: Array<{ input: string; delta: string; effect: string }>
+  }
+
+  trust: ValueNodeTrust
+}
 
 export interface ParsedInputs {
   clusters: ClusterRow[]
@@ -154,6 +227,7 @@ export interface NormalizedScheduledPo {
   expedite_eligible: boolean
   expedite_lead_days?: number
   expedite_cost_per_unit?: number
+  _prov?: InputProvenance
 }
 
 export interface NormalizedInTransitTransfer {
@@ -166,6 +240,7 @@ export interface NormalizedInTransitTransfer {
   status: string
   linked_plan_line_uid?: string
   link_status?: 'matched' | 'unmatched' | 'unlinked'
+  _prov?: InputProvenance
 }
 
 export interface NormalizedAdjustmentAssumption {
@@ -179,6 +254,7 @@ export interface NormalizedAdjustmentAssumption {
   cancellation_qty?: number
   start_date?: string
   end_date?: string
+  _prov?: InputProvenance
 }
 
 export interface NormalizedSkuEconomics {
@@ -191,6 +267,7 @@ export interface NormalizedSkuEconomics {
   vendor_id?: string
   vendor_lead_days?: number
   vendor_cost_per_unit?: number
+  _prov?: InputProvenance
 }
 
 export interface NormalizedWarehouseCapacity {
@@ -206,6 +283,7 @@ export interface NormalizedSafetyStock {
   node_id: string
   sku: string
   safety_stock_days: number
+  _prov?: InputProvenance
 }
 
 export interface NormalizedOpenPo {
@@ -216,6 +294,7 @@ export interface NormalizedOpenPo {
   raised_date?: string
   vendor_id?: string
   status: string
+  _prov?: InputProvenance
 }
 
 export interface NormalizedActual {
@@ -223,6 +302,7 @@ export interface NormalizedActual {
   sku: string
   date: string
   actual_qty: number
+  _prov?: InputProvenance
 }
 
 export interface NormalizedSkuMaster {
@@ -234,6 +314,7 @@ export interface NormalizedSkuMaster {
   seller_id?: string
   brand?: string
   description?: string
+  _prov?: InputProvenance
 }
 
 /** SKU dimensions denormalized onto recommendations and node-state rows. */
@@ -298,6 +379,7 @@ export type RejectionReason =
   | 'no_surplus'
   | 'worse_lead_time'
   | 'smaller_surplus'
+  | 'cluster_restricted'
 
 export interface SourceCandidate {
   node_id: string

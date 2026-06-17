@@ -23,6 +23,7 @@ export interface BriefContext {
   isUnmapped: boolean
   hierarchyDerived: boolean
   dataQualityFlag?: string
+  chosenSourceLeadTime?: number
 }
 
 function bindingConstraint(rec: Recommendation): string {
@@ -91,7 +92,7 @@ export function buildDecisionBrief(ctx: BriefContext): {
       shortfall_qty: shortfall,
       chosen_source: rec.source_node,
       chosen_source_surplus: rec.source_current_stock,
-      chosen_source_lead_time: undefined,
+      chosen_source_lead_time: ctx.chosenSourceLeadTime,
     },
     chosen_action: `Transfer ${rec.transfer_qty} units from ${rec.source_node_name || rec.source_node}`,
     alternatives,

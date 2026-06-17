@@ -34,10 +34,11 @@ export function parseCsv(text: string): { headers: string[]; rows: Record<string
   const lines = text.trim().split('\n')
   if (lines.length === 0) return { headers: [], rows: [] }
   const headers = lines[0].split(',').map(h => h.trim().toLowerCase().replace(/"/g, ''))
-  const rows = lines.slice(1).filter(l => l.trim()).map(line => {
+  const rows = lines.slice(1).filter(l => l.trim()).map((line, idx) => {
     const vals = line.split(',').map(v => v.trim().replace(/"/g, ''))
     const row: Record<string, string> = {}
     headers.forEach((h, i) => { row[h] = vals[i] || '' })
+    ;(row as any)._row = idx + 2  // 1-based, header = row 1; accessible as ForecastRow._row / InventoryRow._row
     return row
   })
   return { headers, rows }
@@ -157,9 +158,6 @@ export function rebalance(inputs: ParsedInputs, options?: RebalanceOptions): Reb
       if (srcNode === sf.node_id) return
       const srcClusterId = clusterMap[srcNode]?.cluster_id || ''
 
-      // Cluster restriction is a silent filter — out-of-cluster nodes never enter the candidate pool.
-      if (opts.restrictToCluster && srcClusterId !== destClusterId) return
-
       const srcKey = `${srcNode}__${sf.sku}`
       const srcStock = stockMap[srcKey] ?? 0
       const srcDaily = avgDemand[srcKey] ?? 0
@@ -167,6 +165,14 @@ export function rebalance(inputs: ParsedInputs, options?: RebalanceOptions): Reb
       const lt = ltMap[`${srcNode}__${sf.node_id}`]
       const hasLane = lt !== undefined
       const srcSurplus = srcStock - (srcDaily * srcNorm)
+
+      if (opts.restrictToCluster && srcClusterId !== destClusterId) {
+        evals.push({
+          node_id: srcNode, cluster_id: srcClusterId, surplus: srcSurplus,
+          lt: hasLane ? lt : null, passes: false, initial_reason: 'cluster_restricted',
+        })
+        return
+      }
 
       let initial: RejectionReason | null = null
       let passes = false

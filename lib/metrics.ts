@@ -7,6 +7,7 @@
  */
 
 import type { NodePosition } from './types'
+export { FORMULA_REGISTRY } from './formulaRegistry'
 
 // ── Tunable thresholds (one place) ─────────────────────────────────────────
 export const HIGH_RISK_DOH = 1.0          // projected DOH below this = stockout imminent

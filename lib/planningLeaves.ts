@@ -1,0 +1,124 @@
+import type { AnomalyFlag, DataQualityFlagType, InputProvenance, ValueNode } from './types'
+import { FLAGGED_CONFIDENCE_CAP } from './metrics'
+import { anomalyScan, capConfidenceByFlags, completenessOf, freshnessOf, leafNode } from './valueNode'
+import { type ForecastOutlierContext, detectForecastOutlier } from './forecastAnomalies'
+
+function buildTrust(prov: InputProvenance | undefined, flags: AnomalyFlag[], rawConfidence: number) {
+  return {
+    freshness: freshnessOf() as 'unknown',
+    completeness: completenessOf(prov),
+    anomaly_flags: flags,
+    confidence: capConfidenceByFlags(rawConfidence, flags),
+  }
+}
+
+/**
+ * Forecast leaf — avg daily demand.
+ * nodeId + sku needed to run the outlier detector.
+ * dqFlag: from detectDataQualityFlags() for this (node,sku).
+ * outlierCtx: from buildForecastOutlierContext() — if provided, the fat-finger signal fires.
+ */
+export function buildForecastLeaf(
+  nodeId: string,
+  sku: string,
+  prov: InputProvenance,
+  avgDailyDemand: number,
+  dqFlag?: DataQualityFlagType,
+  outlierCtx?: ForecastOutlierContext,
+): ValueNode {
+  const flags: AnomalyFlag[] = [...anomalyScan(dqFlag, dqFlag)]
+  if (outlierCtx) {
+    const outlierFlag = detectForecastOutlier(nodeId, sku, avgDailyDemand, outlierCtx)
+    if (outlierFlag) flags.push(outlierFlag)
+  }
+  return leafNode({
+    id: `${nodeId}@${sku}:avg_daily_demand`,
+    label: 'Avg Daily Demand',
+    value: avgDailyDemand,
+    unit: 'units',
+    provenance: prov,
+    trust: buildTrust(prov, flags, 0.9),
+  })
+}
+
+/** Lead-time leaf. isDefault=true when no lane data was uploaded for this source→dest pair. */
+export function buildLeadTimeLeaf(prov: InputProvenance, leadTimeDays: number, isDefault?: boolean): ValueNode {
+  const effectiveProv: InputProvenance = isDefault ? { ...prov, is_default: true } : prov
+  const flags: AnomalyFlag[] = isDefault
+    ? [{ kind: 'default_used', severity: 'info', detail: 'System default — no configured value uploaded' }]
+    : []
+  return leafNode({
+    id: `${effectiveProv.source_file}:lead_time_days`,
+    label: 'Lead Time',
+    value: leadTimeDays,
+    unit: 'days',
+    provenance: effectiveProv,
+    trust: buildTrust(effectiveProv, flags, 0.85),
+  })
+}
+
+/** On-hand leaf. prov.row populated from InventoryRow._row after parseCsv stamps it. */
+export function buildOnHandLeaf(prov: InputProvenance, currentStock: number): ValueNode {
+  return leafNode({
+    id: `${prov.source_file}:current_stock`,
+    label: 'On Hand',
+    value: currentStock,
+    unit: 'units',
+    provenance: prov,
+    trust: buildTrust(prov, [], 0.95),
+  })
+}
+
+/** Safety-stock leaf. isDefault=true when SS_FALLBACK_FRACTION was applied (no safety_stock.csv row). */
+export function buildSafetyStockLeaf(prov: InputProvenance, ssDays: number, isDefault?: boolean): ValueNode {
+  const effectiveProv: InputProvenance = isDefault ? { ...prov, is_default: true } : prov
+  const flags: AnomalyFlag[] = isDefault
+    ? [{ kind: 'default_used', severity: 'info', detail: 'System default — no configured value uploaded' }]
+    : []
+  return leafNode({
+    id: `${effectiveProv.source_file}:safety_stock_days`,
+    label: 'Safety Stock',
+    value: ssDays,
+    unit: 'days',
+    provenance: effectiveProv,
+    trust: buildTrust(effectiveProv, flags, 0.9),
+  })
+}
+
+/** On-order leaf (scheduled POs + in-transit qty combined). */
+export function buildOnOrderLeaf(prov: InputProvenance, onOrderQty: number): ValueNode {
+  return leafNode({
+    id: `${prov.source_file}:on_order_qty`,
+    label: 'On Order',
+    value: onOrderQty,
+    unit: 'units',
+    provenance: prov,
+    trust: buildTrust(prov, [], 0.85),
+  })
+}
+
+/**
+ * Review-period leaf. Configuration constant, not a CSV row — no prov.
+ * id: "config:review_freq_days" (no node/sku prefix).
+ */
+export function buildReviewPeriodLeaf(reviewFreqDays: number, isDefault?: boolean): ValueNode {
+  const flags: AnomalyFlag[] = isDefault
+    ? [{ kind: 'default_used', severity: 'info', detail: 'System default — no configured value uploaded' }]
+    : []
+  const prov: InputProvenance | undefined = isDefault
+    ? { source_file: 'config', is_default: true }
+    : undefined
+  return leafNode({
+    id: 'config:review_freq_days',
+    label: 'Review Period',
+    value: reviewFreqDays,
+    unit: 'days',
+    provenance: prov ?? { source_file: 'config' },
+    trust: {
+      freshness: freshnessOf(),
+      completeness: completenessOf(prov),
+      anomaly_flags: flags,
+      confidence: capConfidenceByFlags(0.9, flags),
+    },
+  })
+}

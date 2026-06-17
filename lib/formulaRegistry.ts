@@ -1,0 +1,57 @@
+export interface FormulaRegistryEntry {
+  name: string
+  formula_human: string
+  philosophy: string
+  assumptions: string[]
+}
+
+export const FORMULA_REGISTRY: Record<string, FormulaRegistryEntry> = {
+  projected_doh: {
+    name: 'Projected Days on Hand',
+    formula_human: '(stock − avg_daily × lead_time) / avg_daily',
+    philosophy: 'Cover remaining after waiting out the replenishment lead time — the real DOH a planner faces, not the instantaneous snapshot.',
+    assumptions: ['lead_time ≥ 1 day minimum'],
+  },
+  doh: {
+    name: 'Days on Hand',
+    formula_human: 'stock / avg_daily',
+    philosophy: 'Instantaneous cover ignoring lag — for excess detection, not replenishment decisions.',
+    assumptions: [],
+  },
+  norm_units: {
+    name: 'Norm Units',
+    formula_human: 'norm_doh × avg_daily',
+    philosophy: 'Target stock level (ROP = norm). Norm already bakes in a safety buffer; SS is a separate, stricter floor.',
+    assumptions: ['norm_doh ≥ 0'],
+  },
+  shortfall_qty: {
+    name: 'Shortfall Qty',
+    formula_human: 'max(0, norm_units − stock)',
+    philosophy: 'Units below the norm target that must be covered by a transfer or PO.',
+    assumptions: [],
+  },
+  surplus_qty: {
+    name: 'Surplus Qty',
+    formula_human: 'stock − norm_units',
+    philosophy: 'Stock above norm; negative = shortfall. Both visible here (uncapped) — uncapped surplus is not compensation.',
+    assumptions: [],
+  },
+  availability_pct: {
+    name: 'Availability %',
+    formula_human: 'min(100, stock / norm_units × 100)',
+    philosophy: 'Capped at SKU level before rollup so over-coverage in one SKU cannot mask shortfall in another.',
+    assumptions: ['target > 0; returns 100 when target ≤ 0'],
+  },
+  order_up_to_level: {
+    name: 'Order-Up-To Level S',
+    formula_human: 'min((norm_days + review_freq_days) × avg_daily, 2 × norm_units)',
+    philosophy: 'Periodic-review replenishment target; capped at excess ceiling (2×norm) so a top-up never itself becomes excess.',
+    assumptions: ['review_freq_days defaults to 7 when not configured'],
+  },
+  top_up_qty: {
+    name: 'Top-Up Qty',
+    formula_human: 'max(0, S − effective_stock − open_po_qty)',
+    philosophy: 'Net purchase toward S, net of an open PO — avoids double-ordering.',
+    assumptions: [],
+  },
+}

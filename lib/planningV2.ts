@@ -4,6 +4,7 @@ import type {
   CandidateActionType,
   CategoryMixConstraintRow,
   InTransitTransferRow,
+  InputManifest,
   LaneOverrideRow,
   NormalizedAdjustmentAssumption,
   NormalizedCategoryMixConstraint,
@@ -98,7 +99,7 @@ export function stableUid(prefix: string, parts: Array<string | number | undefin
   return `${prefix}_${hashString(parts.map(p => String(p ?? '')).join('|'))}`
 }
 
-function normalizeScheduledPos(rows: ScheduledPoRow[] = [], issues: ValidationIssue[]): NormalizedScheduledPo[] {
+function normalizeScheduledPos(rows: ScheduledPoRow[] = [], issues: ValidationIssue[], prov?: { uploaded_at?: string; edited_by?: string }): NormalizedScheduledPo[] {
   return rows.flatMap((row, idx) => {
     const r = idx + 2
     const qty = parseNumber(row.qty)
@@ -128,11 +129,12 @@ function normalizeScheduledPos(rows: ScheduledPoRow[] = [], issues: ValidationIs
       expedite_eligible: expediteEligible,
       expedite_lead_days: expediteLeadDays,
       expedite_cost_per_unit: expediteCost,
+      _prov: { source_file: 'scheduled_pos.csv', row: r, uploaded_at: prov?.uploaded_at, edited_by: prov?.edited_by },
     }]
   })
 }
 
-function normalizeInTransit(rows: InTransitTransferRow[] = [], issues: ValidationIssue[], matchedPlanLineUids: Set<string>): NormalizedInTransitTransfer[] {
+function normalizeInTransit(rows: InTransitTransferRow[] = [], issues: ValidationIssue[], matchedPlanLineUids: Set<string>, prov?: { uploaded_at?: string; edited_by?: string }): NormalizedInTransitTransfer[] {
   return rows.flatMap((row, idx) => {
     const r = idx + 2
     const qty = parseNumber(row.qty)
@@ -160,11 +162,12 @@ function normalizeInTransit(rows: InTransitTransferRow[] = [], issues: Validatio
       status: blankToUndefined(row.status)?.toLowerCase() || 'in_transit',
       linked_plan_line_uid: linked,
       link_status: linkStatus,
+      _prov: { source_file: 'in_transit_transfers.csv', row: r, uploaded_at: prov?.uploaded_at, edited_by: prov?.edited_by },
     }]
   })
 }
 
-function normalizeAdjustments(rows: any[] = [], issues: ValidationIssue[]): NormalizedAdjustmentAssumption[] {
+function normalizeAdjustments(rows: any[] = [], issues: ValidationIssue[], prov?: { uploaded_at?: string; edited_by?: string }): NormalizedAdjustmentAssumption[] {
   return rows.flatMap((row, idx) => {
     const r = idx + 2
     const normalized: NormalizedAdjustmentAssumption = {
@@ -178,6 +181,7 @@ function normalizeAdjustments(rows: any[] = [], issues: ValidationIssue[]): Norm
       cancellation_qty: parseNumber(row.cancellation_qty),
       start_date: normalizeDate(row.start_date),
       end_date: normalizeDate(row.end_date),
+      _prov: { source_file: 'adjustment_assumptions.csv', row: r, uploaded_at: prov?.uploaded_at, edited_by: prov?.edited_by },
     }
     const hasAdjustment =
       normalized.return_pct !== undefined ||
@@ -198,7 +202,7 @@ function normalizeAdjustments(rows: any[] = [], issues: ValidationIssue[]): Norm
   })
 }
 
-function normalizeEconomics(rows: SkuEconomicsRow[] = [], issues: ValidationIssue[]): NormalizedSkuEconomics[] {
+function normalizeEconomics(rows: SkuEconomicsRow[] = [], issues: ValidationIssue[], prov?: { uploaded_at?: string; edited_by?: string }): NormalizedSkuEconomics[] {
   return rows.flatMap((row, idx) => {
     const r = idx + 2
     if (!blankToUndefined(row.sku)) {
@@ -221,11 +225,12 @@ function normalizeEconomics(rows: SkuEconomicsRow[] = [], issues: ValidationIssu
       vendor_id: blankToUndefined(row.vendor_id),
       vendor_lead_days: parseNumber(row.vendor_lead_days),
       vendor_cost_per_unit: parseNumber(row.vendor_cost_per_unit),
+      _prov: { source_file: 'sku_economics.csv', row: r, uploaded_at: prov?.uploaded_at, edited_by: prov?.edited_by },
     }]
   })
 }
 
-function normalizeSkuMaster(rows: SkuMasterRow[] = [], issues: ValidationIssue[]): NormalizedSkuMaster[] {
+function normalizeSkuMaster(rows: SkuMasterRow[] = [], issues: ValidationIssue[], prov?: { uploaded_at?: string; edited_by?: string }): NormalizedSkuMaster[] {
   return rows.flatMap((row, idx) => {
     const r = idx + 2
     if (!blankToUndefined(row.sku)) {
@@ -241,11 +246,12 @@ function normalizeSkuMaster(rows: SkuMasterRow[] = [], issues: ValidationIssue[]
       seller_id: blankToUndefined(row.seller_id),
       brand: blankToUndefined(row.brand),
       description: blankToUndefined(row.description),
+      _prov: { source_file: 'sku_master.csv', row: r, uploaded_at: prov?.uploaded_at, edited_by: prov?.edited_by },
     }]
   })
 }
 
-function normalizeSafetyStock(rows: SafetyStockRow[] = [], issues: ValidationIssue[]): NormalizedSafetyStock[] {
+function normalizeSafetyStock(rows: SafetyStockRow[] = [], issues: ValidationIssue[], prov?: { uploaded_at?: string; edited_by?: string }): NormalizedSafetyStock[] {
   return rows.flatMap((row, idx) => {
     const r = idx + 2
     const days = parseNumber(row.safety_stock_days)
@@ -253,11 +259,11 @@ function normalizeSafetyStock(rows: SafetyStockRow[] = [], issues: ValidationIss
       issues.push(issue('error', 'safety_stock.csv', 'Row skipped. node_id, sku, and safety_stock_days are required.', r))
       return []
     }
-    return [{ node_id: row.node_id.trim(), sku: row.sku.trim(), safety_stock_days: days }]
+    return [{ node_id: row.node_id.trim(), sku: row.sku.trim(), safety_stock_days: days, _prov: { source_file: 'safety_stock.csv', row: r, uploaded_at: prov?.uploaded_at, edited_by: prov?.edited_by } }]
   })
 }
 
-function normalizeOpenPos(rows: OpenPoRow[] = [], issues: ValidationIssue[]): NormalizedOpenPo[] {
+function normalizeOpenPos(rows: OpenPoRow[] = [], issues: ValidationIssue[], prov?: { uploaded_at?: string; edited_by?: string }): NormalizedOpenPo[] {
   return rows.flatMap((row, idx) => {
     const r = idx + 2
     const qty = parseNumber(row.qty)
@@ -267,11 +273,11 @@ function normalizeOpenPos(rows: OpenPoRow[] = [], issues: ValidationIssue[]): No
       return []
     }
     if (status === 'cancelled' || status === 'canceled') return [] // ledger holds non-cancelled only
-    return [{ po_id: row.po_id.trim(), node_id: row.node_id.trim(), sku: row.sku.trim(), qty, raised_date: normalizeDate(row.raised_date), vendor_id: blankToUndefined(row.vendor_id), status }]
+    return [{ po_id: row.po_id.trim(), node_id: row.node_id.trim(), sku: row.sku.trim(), qty, raised_date: normalizeDate(row.raised_date), vendor_id: blankToUndefined(row.vendor_id), status, _prov: { source_file: 'open_pos.csv', row: r, uploaded_at: prov?.uploaded_at, edited_by: prov?.edited_by } }]
   })
 }
 
-function normalizeActuals(rows: ActualsRow[] = [], issues: ValidationIssue[]): NormalizedActual[] {
+function normalizeActuals(rows: ActualsRow[] = [], issues: ValidationIssue[], prov?: { uploaded_at?: string; edited_by?: string }): NormalizedActual[] {
   return rows.flatMap((row, idx) => {
     const r = idx + 2
     const qty = parseNumber(row.actual_qty)
@@ -280,7 +286,7 @@ function normalizeActuals(rows: ActualsRow[] = [], issues: ValidationIssue[]): N
       issues.push(issue('error', 'actuals.csv', 'Row skipped. node_id, sku, date, and a numeric actual_qty are required.', r))
       return []
     }
-    return [{ node_id: row.node_id.trim(), sku: row.sku.trim(), date, actual_qty: qty }]
+    return [{ node_id: row.node_id.trim(), sku: row.sku.trim(), date, actual_qty: qty, _prov: { source_file: 'actuals.csv', row: r, uploaded_at: prov?.uploaded_at, edited_by: prov?.edited_by } }]
   })
 }
 
@@ -345,20 +351,21 @@ function normalizeLaneOverrides(rows: LaneOverrideRow[] = [], issues: Validation
   })
 }
 
-export function normalizeAdvancedInputs(raw: AdvancedRawInputs = {}, matchedPlanLineUids: Set<string> = new Set()): PlanningInputV2 {
+export function normalizeAdvancedInputs(raw: AdvancedRawInputs = {}, matchedPlanLineUids: Set<string> = new Set(), manifest?: InputManifest): PlanningInputV2 {
   const validation_issues: ValidationIssue[] = []
+  const fp = (name: string) => manifest?.files[name]
   return {
-    scheduled_pos: normalizeScheduledPos(raw.scheduled_pos, validation_issues),
-    in_transit_transfers: normalizeInTransit(raw.in_transit_transfers, validation_issues, matchedPlanLineUids),
-    adjustment_assumptions: normalizeAdjustments(raw.adjustment_assumptions, validation_issues),
-    sku_economics: normalizeEconomics(raw.sku_economics, validation_issues),
+    scheduled_pos: normalizeScheduledPos(raw.scheduled_pos, validation_issues, fp('scheduled_pos.csv')),
+    in_transit_transfers: normalizeInTransit(raw.in_transit_transfers, validation_issues, matchedPlanLineUids, fp('in_transit_transfers.csv')),
+    adjustment_assumptions: normalizeAdjustments(raw.adjustment_assumptions, validation_issues, fp('adjustment_assumptions.csv')),
+    sku_economics: normalizeEconomics(raw.sku_economics, validation_issues, fp('sku_economics.csv')),
     warehouse_capacity: normalizeCapacity(raw.warehouse_capacity, validation_issues),
     category_mix_constraints: normalizeMix(raw.category_mix_constraints, validation_issues),
     lane_overrides: normalizeLaneOverrides(raw.lane_overrides, validation_issues),
-    sku_master: normalizeSkuMaster(raw.sku_master, validation_issues),
-    safety_stock: normalizeSafetyStock(raw.safety_stock, validation_issues),
-    open_pos: normalizeOpenPos(raw.open_pos, validation_issues),
-    actuals: normalizeActuals(raw.actuals, validation_issues),
+    sku_master: normalizeSkuMaster(raw.sku_master, validation_issues, fp('sku_master.csv')),
+    safety_stock: normalizeSafetyStock(raw.safety_stock, validation_issues, fp('safety_stock.csv')),
+    open_pos: normalizeOpenPos(raw.open_pos, validation_issues, fp('open_pos.csv')),
+    actuals: normalizeActuals(raw.actuals, validation_issues, fp('actuals.csv')),
     data_quality_flags: [],
     validation_issues,
   }
@@ -568,6 +575,7 @@ export function enrichV2Result(params: {
   hierarchyDerived?: boolean
 }): { recommendations: Recommendation[]; insights: RebalanceException[]; candidates: RecommendationCandidate[] } {
   const { runId, scenarioId, planning } = params
+  const ltByLane = new Map(params.inputs.leadTimes.map(lt => [laneKey(lt.source_node_id, lt.dest_node_id), parseFloat(lt.lead_time_days || '1')]))
   const economicsBySku = new Map(planning.sku_economics.map(e => [e.sku, e]))
   const economicsUploaded = planning.sku_economics.length > 0
   const laneOverrideByKey = new Map(planning.lane_overrides.map(l => [laneKey(l.source_node_id, l.dest_node_id), l]))
@@ -830,6 +838,7 @@ export function enrichV2Result(params: {
       isUnmapped: masterUploaded && !masterSkus.has(rec.sku),
       hierarchyDerived,
       dataQualityFlag: dqFlagByKey.get(destKey),
+      chosenSourceLeadTime: ltByLane.get(laneKey(rec.source_node, rec.dest_node)),
     })
 
     return {

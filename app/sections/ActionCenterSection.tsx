@@ -14,9 +14,11 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog'
-import { ChevronDown, ChevronRight, ChevronsUpDown, ArrowUp, ArrowDown, Download, Calendar, ArrowLeftRight, ShoppingCart, ClipboardList, ShieldAlert, Lock, Check, X, Zap, Layers, GitBranch } from 'lucide-react'
+import { ChevronDown, ChevronRight, ChevronsUpDown, ArrowUp, ArrowDown, Download, Calendar, ArrowLeftRight, ShoppingCart, ClipboardList, ShieldAlert, Lock, Check, X, Zap, Layers, GitBranch, ScanSearch } from 'lucide-react'
 import { planAction } from '@/lib/actionPlanner'
 import { REVIEW_FREQUENCY_OPTIONS, DEFAULT_REVIEW_FREQ_DAYS } from '@/lib/metrics'
+import { buildOrderTopupTree, buildPoDecisionTree } from '@/lib/poDecisionNode'
+import { XRayPanel } from './xray/XRayPanel'
 import type { ActionType, NodePosition } from '@/lib/types'
 import { type GlobalFilters, matchesFilters, fmtCurrency, fmtNum, fmtPct, confidenceClass, BriefView, isLegacyRun, LegacyRunBanner } from './commandCenter'
 
@@ -95,12 +97,13 @@ export default function ActionCenterSection({ run, nodeStates, recommendations, 
       const linkedTransfer = Boolean(rec)
       const transferLt = recLeadTimeDays(rec) ?? n.transfer_lt
       const transferCostPerUnit = rec?.lane_cost_per_unit ?? n.transfer_cost_per_unit
-      const a = planAction({
+      const input = {
         band: n.position, effectiveStock: n.current_stock, ssUnits: n.safety_stock_units, normUnits: n.norm_units,
         normDoh: n.norm_doh, avgDailyDemand: n.avg_daily_demand, nationalSufficient: n.national_sufficient,
         openPoQty: n.open_po_qty, viableTransfer: Boolean(n.viable_transfer) || linkedTransfer, reviewFreqDays: reviewFreq,
         transferCostPerUnit, marginPerUnit: n.margin_per_unit, vendorLeadDays: n.vendor_lead_days, transferLt,
-      })
+      }
+      const a = planAction(input)
       const action = linkedTransfer && a.action === 'transfer'
         ? {
             ...a,
@@ -108,7 +111,7 @@ export default function ActionCenterSection({ run, nodeStates, recommendations, 
             rationale: `${a.rationale} Linked transfer recommendation: ${rec.source_node_name || rec.source_node} -> ${rec.dest_node_name || rec.dest_node}, ${fmtNum(rec.transfer_qty)}u arriving ${rec.arrival_date}.`,
           }
         : a
-      return { n, rec, a: action, id: n._id || `${n.node_id}-${n.sku}`, conf: rec?.confidence as number | undefined }
+      return { n, rec, a: action, input, id: n._id || `${n.node_id}-${n.sku}`, conf: rec?.confidence as number | undefined }
     })
     .filter(r => r.a.action !== 'none'), [nodeStates, recByKey, filters, reviewFreq])
 
@@ -278,8 +281,9 @@ export default function ActionCenterSection({ run, nodeStates, recommendations, 
             </thead>
             <tbody>
               {visible.length === 0 && <tr><td colSpan={11} className="text-center text-muted-foreground py-8">No actions for the current filters.</td></tr>}
-              {visible.map(({ n, rec, a, id, conf }) => {
+              {visible.map(({ n, rec, a, input, id, conf }) => {
                 const open = expanded.has(id); const band = BAND[n.position]; const isDropped = dropped.has(id)
+                const xrayable = a.action === 'order_topup' || (a.action === 'transfer' && Boolean(rec?.decision_brief))
                 return (
                   <React.Fragment key={id}>
                     <tr className={`border-b border-border/50 hover:bg-muted/30 ${band?.bar || ''} ${isDropped ? 'opacity-40' : ''}`}>
@@ -290,14 +294,33 @@ export default function ActionCenterSection({ run, nodeStates, recommendations, 
                       <td className="py-2 px-2">{band && <Badge variant="outline" className={`text-[10px] ${band.badge}`}>{band.label}</Badge>}</td>
                       <td className="py-2 px-2 text-right tabular-nums whitespace-nowrap">{fmtNum(n.current_stock)} <span className="text-muted-foreground">/ {fmtNum(n.safety_stock_units)} / {fmtNum(n.norm_units)}</span></td>
                       <td className={`py-2 px-2 text-right tabular-nums ${n.national_sufficient ? 'text-emerald-600' : 'text-muted-foreground'}`}>{fmtNum(n.national_cover_days)}d</td>
-                      <td className="py-2 px-2"><ActionCell a={a} /></td>
+                      <td className="py-2 px-2">
+                        <span className="inline-flex items-center gap-1.5">
+                          <ActionCell a={a} />
+                          {xrayable && (
+                            <button
+                              title="X-Ray this number"
+                              className="text-muted-foreground hover:text-foreground"
+                              onClick={() => toggle(expanded, id, setExpanded)}
+                            >
+                              <ScanSearch className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </span>
+                      </td>
                       <td className="py-2 px-2 text-right tabular-nums">{fmtCurrency(n.risk_value)}</td>
                       <td className={`py-2 px-2 text-right tabular-nums ${confidenceClass(conf)}`}>{conf !== undefined ? fmtPct(conf * 100, 0) : '—'}</td>
                       <td className="py-2 px-3"><StatusCell id={id} recId={rec?._id} /></td>
                     </tr>
-                    {open && <tr className="bg-muted/20 border-b border-border/50"><td colSpan={11} className="px-6 py-3">
-                      <p className="text-xs mb-2"><span className="font-medium">Recommended:</span> {a.rationale}</p>
+                    {open && <tr className="bg-muted/20 border-b border-border/50"><td colSpan={11} className="px-6 py-3 space-y-3">
+                      <p className="text-xs"><span className="font-medium">Recommended:</span> {a.rationale}</p>
                       {rec?.decision_brief ? <BriefView brief={rec.decision_brief} /> : <p className="text-xs text-muted-foreground">No transfer DecisionBrief (action is PO/appointment-side).</p>}
+                      {a.action === 'order_topup' && (
+                        <XRayPanel tree={buildOrderTopupTree({ input, action: a, nodeId: n.node_id, sku: n.sku })} kind="buy" />
+                      )}
+                      {a.action === 'transfer' && rec?.decision_brief && (
+                        <XRayPanel tree={buildPoDecisionTree({ rec })} kind="transfer" />
+                      )}
                     </td></tr>}
                   </React.Fragment>
                 )

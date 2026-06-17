@@ -11,9 +11,11 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Slider } from '@/components/ui/slider'
-import { Loader2, ChevronDown, ChevronUp, ArrowRight, AlertTriangle, Search, CheckCircle2, XCircle, Filter, HelpCircle, MessageSquare, X, Send, Download, Sliders, RotateCcw, Sparkles } from 'lucide-react'
+import { Loader2, ChevronDown, ChevronUp, ArrowRight, AlertTriangle, Search, CheckCircle2, XCircle, Filter, HelpCircle, MessageSquare, X, Send, Download, Sliders, RotateCcw, Sparkles, ScanSearch } from 'lucide-react'
 import { callAIAgent } from '@/lib/aiAgent'
 import { explainSensitivity, type SensitivityExplanation } from '@/lib/agenticHelpers'
+import { buildPoDecisionTree } from '@/lib/poDecisionNode'
+import { XRayPanel } from './xray/XRayPanel'
 import type { RecommendationCandidate } from '@/lib/types'
 
 interface Recommendation {
@@ -577,7 +579,20 @@ export default function RecommendationsSection({ recommendations, exceptions, ru
                           <ArrowRight className="w-3 h-3 inline mx-1 text-muted-foreground" />
                           <span className="text-xs">{rec.dest_node_name || rec.dest_node}</span>
                         </TableCell>
-                        <TableCell className="text-right font-semibold">{rec.transfer_qty}</TableCell>
+                        <TableCell className="text-right font-semibold">
+                          <span className="inline-flex items-center justify-end gap-1">
+                            {rec.transfer_qty}
+                            {(rec as any).decision_brief && (
+                              <button
+                                title="X-Ray this number"
+                                className="text-muted-foreground hover:text-foreground"
+                                onClick={(e) => { e.stopPropagation(); setExpandedRow(isExpanded ? null : id) }}
+                              >
+                                <ScanSearch className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </span>
+                        </TableCell>
                         <TableCell className="text-right text-muted-foreground">{rec.gmv_protected ? `Rs. ${Math.round(rec.gmv_protected).toLocaleString()}` : '-'}</TableCell>
                         <TableCell className={`text-right ${Number(rec.net_benefit) < 0 ? 'text-destructive' : 'text-green-700'}`}>{rec.net_benefit !== undefined ? `Rs. ${Math.round(Number(rec.net_benefit)).toLocaleString()}` : '-'}</TableCell>
                         <TableCell className="text-xs">{rec.dispatch_date}</TableCell>
@@ -712,6 +727,9 @@ export default function RecommendationsSection({ recommendations, exceptions, ru
                                     )
                                   })()}
                                 </div>
+                              )}
+                              {(rec as any).decision_brief && (
+                                <XRayPanel tree={buildPoDecisionTree({ rec: rec as any })} kind="transfer" model={model} />
                               )}
                               <div className="flex flex-wrap items-center gap-2">
                                 {!readOnly && rec.status === 'pending' && (

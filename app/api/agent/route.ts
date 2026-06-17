@@ -136,6 +136,18 @@ const CHAT_SYSTEM_PROMPT =
   '4. Use the actual numbers from the data. Reference specific SKUs, warehouse names, and quantities.\n' +
   '5. If something cannot be answered from the provided data, say so clearly and briefly.'
 
+const XRAY_CHAT_SYSTEM_PROMPT =
+  'You are an explainability assistant for a SINGLE computed number in an inventory planning tool.\n' +
+  'You are given a ValueNode tree as JSON: a root number, its formula, its input nodes, and leaf inputs\n' +
+  'with provenance (source_file/row) and trust signals (freshness, completeness, anomaly_flags, confidence).\n' +
+  '\n' +
+  'RULES:\n' +
+  '1. Respond in plain text only. No JSON, no markdown headers (##/###), no code blocks. Short bullet lists (- item) are fine.\n' +
+  '2. Answer ONLY from the provided ValueNode tree. Do not use outside knowledge or assumptions.\n' +
+  '3. NEVER invent or compute a new number. Every figure you cite must already appear as a node value or field in the tree — refer to it by its node label.\n' +
+  '4. If the question cannot be answered from the tree, say so clearly and briefly.\n' +
+  '5. When explaining trust, cite the leaf provenance (source_file/row) and its trust signals (freshness, completeness, anomaly_flags, confidence).'
+
 const WHY_NOT_SYSTEM_PROMPT =
   'You are a senior supply chain analyst explaining sourcing decisions.\n' +
   '\n' +
@@ -264,6 +276,7 @@ export async function POST(request: NextRequest) {
       agent_id === 'data-steward-triage' ? DATA_STEWARD_PROMPT :
       agent_id === 'why-not-source' ? WHY_NOT_SYSTEM_PROMPT :
       agent_id === 'recs-chat' ? CHAT_SYSTEM_PROMPT :
+      agent_id === 'xray-chat' ? XRAY_CHAT_SYSTEM_PROMPT :
       REASONING_SYSTEM_PROMPT
 
     const response = await openai.chat.completions.create({
@@ -282,7 +295,7 @@ export async function POST(request: NextRequest) {
     console.log('[Agent API] Raw response preview:', rawText.substring(0, 500))
 
     // Chat responses are plain text — skip JSON parsing entirely.
-    if (agent_id === 'recs-chat') {
+    if (agent_id === 'recs-chat' || agent_id === 'xray-chat') {
       return NextResponse.json({
         success: true,
         status: 'completed',

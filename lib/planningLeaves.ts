@@ -1,5 +1,4 @@
 import type { AnomalyFlag, DataQualityFlagType, InputProvenance, ValueNode } from './types'
-import { FLAGGED_CONFIDENCE_CAP } from './metrics'
 import { anomalyScan, capConfidenceByFlags, completenessOf, freshnessOf, leafNode } from './valueNode'
 import { type ForecastOutlierContext, detectForecastOutlier } from './forecastAnomalies'
 

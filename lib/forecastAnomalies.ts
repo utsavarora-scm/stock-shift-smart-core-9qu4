@@ -26,7 +26,7 @@ export function buildForecastOutlierContext(inputs: ParsedInputs, planning: Plan
     actualDates.get(k)!.add(row.date)
   }
   const trailingActual = new Map<string, number>()
-  for (const [k, total] of actualTotal) {
+  for (const [k, total] of Array.from(actualTotal)) {
     const dateCount = actualDates.get(k)!.size
     if (dateCount >= OUTLIER_MIN_ACTUAL_PERIODS) {
       trailingActual.set(k, total / dateCount)
@@ -46,7 +46,7 @@ export function buildForecastOutlierContext(inputs: ParsedInputs, planning: Plan
     forecastNodes.get(sku)!.add(row.node_id)
   }
   const peerAvgForecast = new Map<string, number>()
-  for (const [sku, total] of forecastTotal) {
+  for (const [sku, total] of Array.from(forecastTotal)) {
     const days = forecastDates.get(sku)!.size || 1
     const nodeCount = forecastNodes.get(sku)!.size || 1
     peerAvgForecast.set(sku, total / days / nodeCount)

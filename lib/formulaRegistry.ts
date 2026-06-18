@@ -30,6 +30,12 @@ export const FORMULA_REGISTRY: Record<string, FormulaRegistryEntry> = {
     philosophy: 'Units below the norm target that must be covered by a transfer or PO.',
     assumptions: [],
   },
+  transfer_shortfall_qty: {
+    name: 'Shortfall Qty',
+    formula_human: 'ceil((norm_doh − projected_doh) × avg_daily)',
+    philosophy: 'The rebalancer transfer shortfall: units needed to lift projected (post-lead-time) cover back to the norm. Distinct from the buy-side shortfall (norm_units − stock), which ignores the lead-time projection.',
+    assumptions: ['projected_doh already nets out the inbound lead time'],
+  },
   surplus_qty: {
     name: 'Surplus Qty',
     formula_human: 'stock − norm_units',
@@ -55,16 +61,16 @@ export const FORMULA_REGISTRY: Record<string, FormulaRegistryEntry> = {
     assumptions: ['target > 0; returns 100 when target ≤ 0'],
   },
   order_up_to_level: {
-    name: 'Order-Up-To Level S',
+    name: 'Order-Up-To Level',
     formula_human: 'min((norm_days + review_freq_days) × avg_daily, 2 × norm_units)',
     philosophy: 'Periodic-review replenishment target; capped at excess ceiling (2×norm) so a top-up never itself becomes excess.',
     assumptions: ['review_freq_days defaults to 7 when not configured'],
   },
-  top_up_qty: {
-    name: 'Top-Up Qty',
-    formula_human: 'max(0, S − effective_stock − open_po_qty)',
-    philosophy: 'Net purchase toward S, net of an open PO — avoids double-ordering.',
-    assumptions: [],
+  raise_po_qty: {
+    name: 'Raise PO Qty',
+    formula_human: 'max(0, order_up_to_level − effective_stock − open_po_qty)',
+    philosophy: 'Net purchase toward the order-up-to level, net of an open PO already on the books — avoids double-ordering.',
+    assumptions: ['open_po_qty = POs with status open (confirmed inbound already sits in effective_stock)'],
   },
   transfer_qty: {
     name: 'Transfer Qty',

@@ -17,7 +17,7 @@
 
 import type {
   AnomalyFlag, DataQualityFlagType, EffectiveStockTrace, InputProvenance, Recommendation,
-  ValueNode, ValueNodeRef, ValueNodeTrust,
+  SourcePresence, ValueNode, ValueNodeRef, ValueNodeTrust,
 } from './types'
 import { node } from './valueNode'
 import {
@@ -63,12 +63,16 @@ function subtreeTrust(leaves: ValueNode[]): ValueNodeTrust {
 
 const round1 = (x: number) => Math.round(x * 10) / 10
 
-/** The four effective-stock components, in canonical order, with their true source files. */
-const EFFECTIVE_LEAF_SPEC: { role: 'on_hand' | 'in_transit' | 'scheduled_po_inbound' | 'returns'; label: string; file: string }[] = [
-  { role: 'on_hand',               label: 'On Hand',              file: 'inventory.csv' },
-  { role: 'in_transit',            label: 'In Transit',           file: 'in_transit_transfers.csv' },
-  { role: 'scheduled_po_inbound',  label: 'Scheduled PO Inbound', file: 'purchase_orders.csv' },
-  { role: 'returns',               label: 'Returns Adjustment',   file: 'adjustment_assumptions.csv' },
+/**
+ * The four effective-stock components, in canonical order, with their true source files. `on_hand`
+ * comes from a required core file (always present); the other three are optional, so their leaf is
+ * honestly 'defaulted' (0 by absence) when the file was not uploaded — `optional` flags those.
+ */
+const EFFECTIVE_LEAF_SPEC: { role: keyof SourcePresence | 'on_hand'; label: string; file: string; optional: boolean }[] = [
+  { role: 'on_hand',               label: 'On Hand',              file: 'inventory.csv',                optional: false },
+  { role: 'in_transit',            label: 'In Transit',           file: 'in_transit_transfers.csv',     optional: true },
+  { role: 'scheduled_po_inbound',  label: 'Scheduled PO Inbound', file: 'purchase_orders.csv',          optional: true },
+  { role: 'returns',               label: 'Returns Adjustment',   file: 'adjustment_assumptions.csv',   optional: true },
 ]
 
 /**
@@ -76,14 +80,17 @@ const EFFECTIVE_LEAF_SPEC: { role: 'on_hand' | 'in_transit' | 'scheduled_po_inbo
  * `side` disambiguates Destination vs Source on the leaf labels; `entity` keeps ids unique across
  * the two sides. The four leaf values sum to eff.effective_stock by construction
  * (computeStockBreakdown), so this node can never drift from the engine's effective stock.
+ * `present` (optional) marks an absent optional source so its 0 component reads 'defaulted', not 'real'.
  * Shared by the transfer tree (Chunk 2) and the raise-PO tree (Chunk 4).
  */
 export function buildEffectiveStockNode(
-  entity: string, side: 'Destination' | 'Source', eff: EffectiveStockTrace,
+  entity: string, side: 'Destination' | 'Source', eff: EffectiveStockTrace, present?: SourcePresence,
 ): { node: ValueNode; leaves: ValueNode[] } {
-  const leaves = EFFECTIVE_LEAF_SPEC.map(spec =>
-    buildRawLeaf(`${entity}:${spec.role}`, `${side} ${spec.label}`, { source_file: spec.file }, eff[spec.role]),
-  )
+  const leaves = EFFECTIVE_LEAF_SPEC.map(spec => {
+    // Honest completeness: an optional component is 'defaulted' (0 by absence) when its file is absent.
+    const isDefault = spec.optional && present !== undefined && !present[spec.role as keyof SourcePresence]
+    return buildRawLeaf(`${entity}:${spec.role}`, `${side} ${spec.label}`, { source_file: spec.file }, eff[spec.role], 'units', isDefault)
+  })
   const effNode = node({
     id: `${entity}:effective_stock`,
     label: `${side} Effective Stock`,
@@ -157,7 +164,7 @@ function buildRealTransferTree(ctx: PoDecisionNodeContext): PoDecisionTree {
     id: `${destEntity}:lead_time_days`,
     label: 'Inbound Lead Time',
   }
-  const { node: destEff, leaves: destEffLeaves } = buildEffectiveStockNode(destEntity, 'Destination', t.dest_effective)
+  const { node: destEff, leaves: destEffLeaves } = buildEffectiveStockNode(destEntity, 'Destination', t.dest_effective, t.sources_present)
 
   const projectedDohLeaves = [...destEffLeaves, destDemand, destLeadTime]
   const projectedDoh = node({
@@ -166,6 +173,8 @@ function buildRealTransferTree(ctx: PoDecisionNodeContext): PoDecisionTree {
     value: t.projected_doh,                  // unrounded trace value
     unit: 'days',
     formula_id: 'projected_doh',
+    // Name the transfer "stock" as effective_stock so every variable maps to a drillable node here.
+    formula_human: '(effective_stock − avg_daily × lead_time) / avg_daily',
     inputs: [
       { role: 'effective_stock', node_id: destEff.id },
       { role: 'avg_daily', node_id: destDemand.id },
@@ -180,10 +189,9 @@ function buildRealTransferTree(ctx: PoDecisionNodeContext): PoDecisionTree {
     label: 'Shortfall Qty',
     value: t.shortfall_qty,
     unit: 'units',
-    formula_id: 'shortfall_qty',
-    // Override: registry shortfall_qty is the buy-side def (max(0, norm_units − stock)); the transfer
-    // shortfall is the rebalancer's ceil((norm_doh − projected_doh) × avg_daily).
-    formula_human: 'ceil((norm_doh − projected_doh) × avg_daily)',
+    // transfer_shortfall_qty is the rebalancer def ceil((norm_doh − projected_doh) × avg_daily) —
+    // its own registry entry, distinct from the buy-side shortfall_qty (max(0, norm_units − stock)).
+    formula_id: 'transfer_shortfall_qty',
     inputs: [
       { role: 'projected_doh', node_id: projectedDoh.id },
       { role: 'norm_doh', node_id: destNorm.id },
@@ -195,7 +203,7 @@ function buildRealTransferTree(ctx: PoDecisionNodeContext): PoDecisionTree {
   // ── Source leaves ──
   const sourceDemand = buildRawLeaf(`${sourceEntity}:avg_daily_demand`, 'Source Avg Daily Demand', { source_file: 'forecast.csv' }, t.source_avg_daily)
   const sourceNorm = buildRawLeaf(`${sourceEntity}:norm_doh`, 'Source Norm DOH', { source_file: 'holding_norms.csv' }, t.source_norm_doh, 'days')
-  const { node: sourceEff, leaves: sourceEffLeaves } = buildEffectiveStockNode(sourceEntity, 'Source', t.source_effective)
+  const { node: sourceEff, leaves: sourceEffLeaves } = buildEffectiveStockNode(sourceEntity, 'Source', t.source_effective, t.sources_present)
 
   const sourceSurplusLeaves = [...sourceEffLeaves, sourceDemand, sourceNorm]
   const sourceSurplus = node({
@@ -407,7 +415,7 @@ export function buildOrderTopupTree(ctx: OrderTopupNodeContext): PoDecisionTree 
   // S — recomputed via the SAME orderUpToLevel call planAction used, so it cannot drift.
   const sNode = node({
     id: `${entity}:order_up_to_level`,
-    label: 'Order-Up-To Level S',
+    label: 'Order-Up-To Level',
     value: orderUpToLevel(input.normDoh, input.reviewFreqDays, input.avgDailyDemand),
     unit: 'units',
     formula_id: 'order_up_to_level',
@@ -443,10 +451,10 @@ export function buildOrderTopupTree(ctx: OrderTopupNodeContext): PoDecisionTree 
   // Buy-side has no DecisionBrief, so confidence is leaf-derived (worst-leaf), not re-capped.
   const root = node({
     id: `${entity}:order_topup`,
-    label: 'Top-Up Qty',
+    label: 'Raise PO Qty',
     value: action.qty, // engine output (planAction), passed through — never recomputed
     unit: 'units',
-    formula_id: 'top_up_qty',
+    formula_id: 'raise_po_qty',
     inputs,
     decision_path: [
       `band:${input.band}`,

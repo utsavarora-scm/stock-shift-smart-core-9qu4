@@ -1,6 +1,6 @@
 import type {
   ParsedInputs, Recommendation, RebalanceException, SourceCandidate,
-  RejectionReason, TransferType, StockBreakdown, EffectiveStockTrace, EngineTrace,
+  RejectionReason, TransferType, StockBreakdown, EffectiveStockTrace, EngineTrace, SourcePresence,
 } from './types'
 import { resolveCoords } from './cityCoords'
 
@@ -11,6 +11,8 @@ export interface RebalanceOptions {
   restrictToCluster?: boolean
   /** Per-(node,sku) effective-stock decomposition (computeStockBreakdown) for the X-Ray engine trace. */
   stockBreakdown?: Map<string, StockBreakdown>
+  /** Which optional effective-stock source files were uploaded — for honest component-leaf completeness. */
+  sourcesPresent?: SourcePresence
 }
 
 /**
@@ -86,6 +88,7 @@ export function rebalance(inputs: ParsedInputs, options?: RebalanceOptions): Reb
     weights: { ...DEFAULTS.weights, ...options?.weights },
     restrictToCluster: options?.restrictToCluster ?? DEFAULTS.restrictToCluster,
     stockBreakdown: options?.stockBreakdown,
+    sourcesPresent: options?.sourcesPresent,
   }
   const { clusters, inventory, norms, forecast, leadTimes } = inputs
 
@@ -306,6 +309,7 @@ export function rebalance(inputs: ParsedInputs, options?: RebalanceOptions): Reb
       chosen_source_lead_time: winner.lt!,
       dest_effective: effTrace(opts.stockBreakdown, sf.node_id, sf.sku, sf.current_stock),
       source_effective: effTrace(opts.stockBreakdown, winner.node_id, sf.sku, srcStock),
+      sources_present: opts.sourcesPresent,
     }
 
     recs.push({

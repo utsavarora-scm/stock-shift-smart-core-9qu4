@@ -482,6 +482,17 @@ export interface EffectiveStockTrace extends StockBreakdown {
 }
 
 /**
+ * Which OPTIONAL effective-stock source files were present in the run. A 0 component is honest as
+ * 'real' only when its file was uploaded; absent → the X-Ray leaf reads 'defaulted' (0 by absence),
+ * not a fabricated 'real'. on_hand (inventory) is a required core file, so it is always present.
+ */
+export interface SourcePresence {
+  in_transit: boolean           // in_transit_transfers.csv
+  scheduled_po_inbound: boolean // purchase_orders.csv
+  returns: boolean              // adjustment_assumptions.csv
+}
+
+/**
  * The EXACT engine intermediates behind a transfer recommendation (X-Ray Chunk 1), captured in
  * rebalance() at the moment the rec is produced so the drill-down is value-preserving and never
  * re-derives a number. shortfall_qty/source_surplus are the actual clamp inputs;
@@ -500,6 +511,8 @@ export interface EngineTrace {
   chosen_source_lead_time: number
   dest_effective: EffectiveStockTrace
   source_effective: EffectiveStockTrace
+  /** Optional-source file presence for honest effective-stock component leaves; absent ⇒ treat as present. */
+  sources_present?: SourcePresence
 }
 
 export interface Recommendation {

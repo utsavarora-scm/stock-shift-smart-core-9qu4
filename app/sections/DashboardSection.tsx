@@ -220,7 +220,14 @@ export default function DashboardSection({
       // numbers and the X-Ray drill-down can never drift (X-Ray Chunk 1).
       const stockBreakdown = computeStockBreakdown(inputs, planning)
       const effectiveInputs = buildEffectiveInputs(inputs, planning, stockBreakdown)
-      const { recommendations: top50, exceptions: localExceptions } = rebalance(effectiveInputs, { stockBreakdown })
+      // Which OPTIONAL effective-stock source files were uploaded — so a 0 inbound component reads
+      // honestly as 'defaulted' (absent) rather than a fabricated 'real' (X-Ray Chunk 3).
+      const sourcesPresent = {
+        in_transit: planning.in_transit_transfers.length > 0,
+        scheduled_po_inbound: planning.purchase_orders.length > 0,
+        returns: planning.adjustment_assumptions.length > 0,
+      }
+      const { recommendations: top50, exceptions: localExceptions } = rebalance(effectiveInputs, { stockBreakdown, sourcesPresent })
       // Fulfillment simulation + NodeState snapshot on post-pipeline effective stock (PRD §4.5).
       const { fulfillment, nodeStates } = computeFulfillment(effectiveInputs, planning, top50, stockBreakdown)
       // Post-hoc outcomes from realized demand (PRD §7.2/§8.1) — only when actuals.csv was uploaded.

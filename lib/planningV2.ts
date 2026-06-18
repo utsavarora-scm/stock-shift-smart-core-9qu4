@@ -10,22 +10,22 @@ import type {
   NormalizedCategoryMixConstraint,
   NormalizedInTransitTransfer,
   NormalizedLaneOverride,
-  NormalizedScheduledPo,
+  NormalizedPurchaseOrder,
   NormalizedSkuEconomics,
   NormalizedSkuMaster,
   NormalizedSafetyStock,
-  NormalizedOpenPo,
   NormalizedActual,
   ActualsRow,
   SafetyStockRow,
-  OpenPoRow,
+  PurchaseOrderRow,
+  PurchaseOrderStatus,
   NormalizedWarehouseCapacity,
   ParsedInputs,
   PlanningInputV2,
   RebalanceException,
   Recommendation,
   RecommendationCandidate,
-  ScheduledPoRow,
+  StockBreakdown,
   SkuDimensions,
   SkuEconomicsRow,
   SkuMasterRow,
@@ -37,6 +37,10 @@ import type {
 import { buildDecisionBrief } from './decisionBrief'
 
 const OPEN_STATUSES = new Set(['', 'open', 'scheduled', 'confirmed', 'in_transit', 'released'])
+/** PO statuses that count as confirmed inbound → folded into effective stock (NOT 'open'). */
+const PO_EFFECTIVE_INBOUND_STATUSES = new Set<PurchaseOrderStatus>(['scheduled', 'in_transit'])
+/** PO statuses eligible to be expedited (supply not yet arrived). */
+const PO_EXPEDITE_STATUSES = new Set<PurchaseOrderStatus>(['open', 'scheduled'])
 const DEFAULT_INTRA_COST = 4
 const DEFAULT_INTER_COST = 8
 
@@ -99,37 +103,64 @@ export function stableUid(prefix: string, parts: Array<string | number | undefin
   return `${prefix}_${hashString(parts.map(p => String(p ?? '')).join('|'))}`
 }
 
-function normalizeScheduledPos(rows: ScheduledPoRow[] = [], issues: ValidationIssue[], prov?: { uploaded_at?: string; edited_by?: string }): NormalizedScheduledPo[] {
+/**
+ * Map a raw status string → canonical PurchaseOrderStatus. Returns undefined for blank or
+ * unrecognized input so the caller can REJECT the row (status is required; no silent default).
+ */
+function normalizePoStatus(raw: unknown): PurchaseOrderStatus | undefined {
+  const s = blankToUndefined(raw)?.toLowerCase()
+  if (s === undefined) return undefined
+  if (s === 'open' || s === 'created') return 'open'
+  if (s === 'scheduled') return 'scheduled'
+  if (s === 'in_transit' || s === 'in-transit' || s === 'intransit') return 'in_transit'
+  if (s === 'received' || s === 'closed' || s === 'completed') return 'received'
+  if (s === 'cancelled' || s === 'canceled') return 'cancelled'
+  return undefined
+}
+
+/**
+ * Unified PO ledger normalizer (replaces normalizeScheduledPos + normalizeOpenPos).
+ * RETAINS every status — including received/cancelled — so the ledger stays complete for analytics;
+ * status-based filtering happens at CONSUMPTION (effective-stock fold, open_po_qty, recommendations),
+ * never at ingest. appointment_date is optional (open POs may lack one). Blank/unrecognized status
+ * rejects the row.
+ */
+function normalizePurchaseOrders(rows: PurchaseOrderRow[] = [], issues: ValidationIssue[], prov?: { uploaded_at?: string; edited_by?: string }): NormalizedPurchaseOrder[] {
   return rows.flatMap((row, idx) => {
     const r = idx + 2
     const qty = parseNumber(row.qty)
-    const date = normalizeDate(row.appointment_date)
     const missing = ['po_id', 'node_id', 'sku'].filter(k => !blankToUndefined((row as any)[k]))
-    if (missing.length > 0 || qty === undefined || !date) {
-      issues.push(issue('error', 'scheduled_pos.csv', `Row skipped. Missing or invalid required fields: ${missing.concat(qty === undefined ? ['qty'] : [], !date ? ['appointment_date'] : []).join(', ')}`, r))
+    if (missing.length > 0 || qty === undefined) {
+      issues.push(issue('error', 'purchase_orders.csv', `Row skipped. Missing or invalid required fields: ${missing.concat(qty === undefined ? ['qty'] : []).join(', ')}`, r))
+      return []
+    }
+    const status = normalizePoStatus(row.status)
+    if (status === undefined) {
+      issues.push(issue('error', 'purchase_orders.csv', `Row skipped. status is required and must be one of open/scheduled/in_transit/received/cancelled (got "${blankToUndefined(row.status) ?? ''}").`, r, 'status'))
       return []
     }
     const expediteEligible = parseBool(row.expedite_eligible) ?? false
     const expediteLeadDays = parseNumber(row.expedite_lead_days)
     const expediteCost = parseNumber(row.expedite_cost_per_unit)
     if (expediteEligible && expediteLeadDays === undefined) {
-      issues.push(issue('insight', 'scheduled_pos.csv', `PO ${row.po_id} is expedite eligible but expedite_lead_days is blank; expedite alternative disabled.`, r, 'expedite_lead_days'))
+      issues.push(issue('insight', 'purchase_orders.csv', `PO ${row.po_id} is expedite eligible but expedite_lead_days is blank; expedite alternative disabled.`, r, 'expedite_lead_days'))
     }
     if (expediteEligible && expediteLeadDays !== undefined && expediteCost === undefined) {
-      issues.push(issue('warning', 'scheduled_pos.csv', `PO ${row.po_id} expedite cost is blank; net benefit will be unavailable for that expedite option.`, r, 'expedite_cost_per_unit'))
+      issues.push(issue('warning', 'purchase_orders.csv', `PO ${row.po_id} expedite cost is blank; net benefit will be unavailable for that expedite option.`, r, 'expedite_cost_per_unit'))
     }
     return [{
       po_id: row.po_id.trim(),
       node_id: row.node_id.trim(),
       sku: row.sku.trim(),
       qty,
-      appointment_date: date,
+      status,
       vendor_id: blankToUndefined(row.vendor_id),
-      status: blankToUndefined(row.status)?.toLowerCase() || 'open',
+      raised_date: normalizeDate(row.raised_date),
+      appointment_date: normalizeDate(row.appointment_date),
       expedite_eligible: expediteEligible,
       expedite_lead_days: expediteLeadDays,
       expedite_cost_per_unit: expediteCost,
-      _prov: { source_file: 'scheduled_pos.csv', row: r, uploaded_at: prov?.uploaded_at, edited_by: prov?.edited_by },
+      _prov: { source_file: 'purchase_orders.csv', row: r, uploaded_at: prov?.uploaded_at, edited_by: prov?.edited_by },
     }]
   })
 }
@@ -263,20 +294,6 @@ function normalizeSafetyStock(rows: SafetyStockRow[] = [], issues: ValidationIss
   })
 }
 
-function normalizeOpenPos(rows: OpenPoRow[] = [], issues: ValidationIssue[], prov?: { uploaded_at?: string; edited_by?: string }): NormalizedOpenPo[] {
-  return rows.flatMap((row, idx) => {
-    const r = idx + 2
-    const qty = parseNumber(row.qty)
-    const status = blankToUndefined(row.status)?.toLowerCase() || 'open'
-    if (!blankToUndefined(row.po_id) || !blankToUndefined(row.node_id) || !blankToUndefined(row.sku) || qty === undefined) {
-      issues.push(issue('error', 'open_pos.csv', 'Row skipped. po_id, node_id, sku, qty are required.', r))
-      return []
-    }
-    if (status === 'cancelled' || status === 'canceled') return [] // ledger holds non-cancelled only
-    return [{ po_id: row.po_id.trim(), node_id: row.node_id.trim(), sku: row.sku.trim(), qty, raised_date: normalizeDate(row.raised_date), vendor_id: blankToUndefined(row.vendor_id), status, _prov: { source_file: 'open_pos.csv', row: r, uploaded_at: prov?.uploaded_at, edited_by: prov?.edited_by } }]
-  })
-}
-
 function normalizeActuals(rows: ActualsRow[] = [], issues: ValidationIssue[], prov?: { uploaded_at?: string; edited_by?: string }): NormalizedActual[] {
   return rows.flatMap((row, idx) => {
     const r = idx + 2
@@ -355,7 +372,7 @@ export function normalizeAdvancedInputs(raw: AdvancedRawInputs = {}, matchedPlan
   const validation_issues: ValidationIssue[] = []
   const fp = (name: string) => manifest?.files[name]
   return {
-    scheduled_pos: normalizeScheduledPos(raw.scheduled_pos, validation_issues, fp('scheduled_pos.csv')),
+    purchase_orders: normalizePurchaseOrders(raw.purchase_orders, validation_issues, fp('purchase_orders.csv')),
     in_transit_transfers: normalizeInTransit(raw.in_transit_transfers, validation_issues, matchedPlanLineUids, fp('in_transit_transfers.csv')),
     adjustment_assumptions: normalizeAdjustments(raw.adjustment_assumptions, validation_issues, fp('adjustment_assumptions.csv')),
     sku_economics: normalizeEconomics(raw.sku_economics, validation_issues, fp('sku_economics.csv')),
@@ -364,7 +381,6 @@ export function normalizeAdvancedInputs(raw: AdvancedRawInputs = {}, matchedPlan
     lane_overrides: normalizeLaneOverrides(raw.lane_overrides, validation_issues),
     sku_master: normalizeSkuMaster(raw.sku_master, validation_issues, fp('sku_master.csv')),
     safety_stock: normalizeSafetyStock(raw.safety_stock, validation_issues, fp('safety_stock.csv')),
-    open_pos: normalizeOpenPos(raw.open_pos, validation_issues, fp('open_pos.csv')),
     actuals: normalizeActuals(raw.actuals, validation_issues, fp('actuals.csv')),
     data_quality_flags: [],
     validation_issues,
@@ -466,27 +482,67 @@ function bestAdjustment(adjustments: NormalizedAdjustmentAssumption[], nodeId: s
     .sort((a, b) => scopeRank(b.scope_type) - scopeRank(a.scope_type))[0]
 }
 
-export function buildEffectiveInputs(inputs: ParsedInputs, planning: PlanningInputV2): ParsedInputs {
+/**
+ * Effective-stock decomposition per (node, sku) — the SINGLE definition of what effective stock is
+ * made of (X-Ray Chunk 1). buildEffectiveInputs derives its merged inventory from this, and the
+ * engine trace / node-state drill-downs persist it, so the number a planner sees and the number the
+ * engine used can never drift. on_hand + in_transit + scheduled_po_inbound + returns = effective
+ * stock; open_po_qty is tracked alongside but is NOT part of effective stock.
+ */
+export function computeStockBreakdown(inputs: ParsedInputs, planning: PlanningInputV2): Map<string, StockBreakdown> {
   const economicsBySku = new Map(planning.sku_economics.map(e => [e.sku, e]))
-  const stockMap = new Map<string, number>()
-  inputs.inventory.forEach(inv => stockMap.set(key(inv.node_id, inv.sku), Number(inv.current_stock || 0)))
+  const m = new Map<string, StockBreakdown>()
+  const at = (k: string): StockBreakdown => {
+    let b = m.get(k)
+    if (!b) { b = { on_hand: 0, in_transit: 0, scheduled_po_inbound: 0, returns: 0, open_po_qty: 0 }; m.set(k, b) }
+    return b
+  }
+
+  inputs.inventory.forEach(inv => { at(key(inv.node_id, inv.sku)).on_hand += Number(inv.current_stock || 0) })
 
   const forecastDates = inputs.forecast.map(f => normalizeDate(f.date)).filter(Boolean) as string[]
   const horizonEnd = forecastDates.length > 0 ? forecastDates.sort()[forecastDates.length - 1] : undefined
 
-  planning.scheduled_pos.forEach(po => {
-    if (!OPEN_STATUSES.has(po.status)) return
-    if (horizonEnd && po.appointment_date > horizonEnd) return
-    const k = key(po.node_id, po.sku)
-    stockMap.set(k, (stockMap.get(k) || 0) + po.qty)
+  // Confirmed-inbound POs (scheduled / in_transit) count as effective stock; 'open' POs feed
+  // open_po_qty instead (never both) so a PO is counted exactly once.
+  planning.purchase_orders.forEach(po => {
+    if (po.status === 'open') { at(key(po.node_id, po.sku)).open_po_qty += po.qty; return }
+    if (!PO_EFFECTIVE_INBOUND_STATUSES.has(po.status)) return
+    if (horizonEnd && po.appointment_date && po.appointment_date > horizonEnd) return
+    at(key(po.node_id, po.sku)).scheduled_po_inbound += po.qty
   })
 
   planning.in_transit_transfers.forEach(t => {
     if (!OPEN_STATUSES.has(t.status)) return
     if (horizonEnd && t.expected_arrival_date > horizonEnd) return
-    const k = key(t.dest_node_id, t.sku)
-    stockMap.set(k, (stockMap.get(k) || 0) + t.qty)
+    at(key(t.dest_node_id, t.sku)).in_transit += t.qty
   })
+
+  // Returns add to stock per matching forecast row (same matching the cancellation path uses), so a
+  // (node,sku) with multiple forecast rows accumulates returns once per row — identical to the prior fold.
+  inputs.forecast.forEach(f => {
+    const category = economicsBySku.get(f.sku)?.category
+    const date = normalizeDate(f.date) || f.date
+    const adj = bestAdjustment(planning.adjustment_assumptions, f.node_id, f.sku, category, date)
+    if (!adj) return
+    const qty = Number(f.forecast_qty || 0)
+    const returns = adj.return_qty !== undefined ? adj.return_qty : qty * ((adj.return_pct || 0) / 100)
+    at(key(f.node_id, f.sku)).returns += returns
+  })
+
+  return m
+}
+
+/** Sum of the four effective-stock components (open_po_qty excluded by design). */
+export function effectiveStockOf(b: StockBreakdown): number {
+  return b.on_hand + b.in_transit + b.scheduled_po_inbound + b.returns
+}
+
+export function buildEffectiveInputs(inputs: ParsedInputs, planning: PlanningInputV2, breakdown?: Map<string, StockBreakdown>): ParsedInputs {
+  const economicsBySku = new Map(planning.sku_economics.map(e => [e.sku, e]))
+  // Inventory is DERIVED from the breakdown so it can never drift from the drill-down decomposition.
+  const stock = breakdown ?? computeStockBreakdown(inputs, planning)
+  const invKeys = new Set(inputs.inventory.map(inv => key(inv.node_id, inv.sku)))
 
   const adjustedForecast = inputs.forecast.map(f => {
     const category = economicsBySku.get(f.sku)?.category
@@ -497,12 +553,7 @@ export function buildEffectiveInputs(inputs: ParsedInputs, planning: PlanningInp
       const cancellation = adj.cancellation_qty !== undefined
         ? adj.cancellation_qty
         : qty * ((adj.cancellation_pct || 0) / 100)
-      const returns = adj.return_qty !== undefined
-        ? adj.return_qty
-        : qty * ((adj.return_pct || 0) / 100)
       qty = Math.max(0, qty - cancellation)
-      const k = key(f.node_id, f.sku)
-      stockMap.set(k, (stockMap.get(k) || 0) + returns)
     }
     return { ...f, forecast_qty: String(Math.round(qty * 100) / 100) }
   })
@@ -528,10 +579,15 @@ export function buildEffectiveInputs(inputs: ParsedInputs, planning: PlanningInp
 
   return {
     ...inputs,
-    inventory: Array.from(stockMap.entries()).map(([k, stock]) => {
-      const [node_id, sku] = k.split('__')
-      return { node_id, sku, current_stock: String(Math.round(stock * 100) / 100) }
-    }),
+    // One row per original inventory key OR any key with a nonzero effective contribution
+    // (scheduled/in_transit/returns). open-only keys do NOT become inventory rows — matching the
+    // prior behavior where open POs were never folded into stock.
+    inventory: Array.from(stock.entries())
+      .filter(([k, b]) => invKeys.has(k) || effectiveStockOf(b) !== 0)
+      .map(([k, b]) => {
+        const [node_id, sku] = k.split('__')
+        return { node_id, sku, current_stock: String(Math.round(effectiveStockOf(b) * 100) / 100) }
+      }),
     forecast: adjustedForecast,
     leadTimes,
   }
@@ -661,10 +717,11 @@ export function enrichV2Result(params: {
     }
     candidates.push(transferCandidate)
 
-    const inboundSoon = planning.scheduled_pos.find(po =>
+    const inboundSoon = planning.purchase_orders.find(po =>
       po.node_id === rec.dest_node &&
       po.sku === rec.sku &&
-      OPEN_STATUSES.has(po.status) &&
+      PO_EFFECTIVE_INBOUND_STATUSES.has(po.status) &&
+      po.appointment_date !== undefined &&
       po.appointment_date <= addDays(new Date(rec.arrival_date), 2)
     ) || planning.in_transit_transfers.find(t =>
       t.dest_node_id === rec.dest_node &&
@@ -753,8 +810,8 @@ export function enrichV2Result(params: {
       ))
     }
 
-    planning.scheduled_pos
-      .filter(po => po.node_id === rec.dest_node && po.sku === rec.sku && po.expedite_eligible && po.expedite_lead_days !== undefined)
+    planning.purchase_orders
+      .filter(po => po.node_id === rec.dest_node && po.sku === rec.sku && PO_EXPEDITE_STATUSES.has(po.status) && po.expedite_eligible && po.expedite_lead_days !== undefined)
       .slice(0, 2)
       .forEach(po => {
         const qty = Math.min(po.qty, protectedUnits)

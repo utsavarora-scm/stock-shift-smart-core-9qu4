@@ -1,6 +1,6 @@
 import type {
   ParsedInputs, Recommendation, RebalanceException, SourceCandidate,
-  RejectionReason, TransferType,
+  RejectionReason, TransferType, StockBreakdown, EffectiveStockTrace, EngineTrace,
 } from './types'
 import { resolveCoords } from './cityCoords'
 
@@ -9,6 +9,21 @@ export interface RebalanceOptions {
   minTransferQty?: number
   weights?: { shortfall: number; demand: number; leadTime: number }
   restrictToCluster?: boolean
+  /** Per-(node,sku) effective-stock decomposition (computeStockBreakdown) for the X-Ray engine trace. */
+  stockBreakdown?: Map<string, StockBreakdown>
+}
+
+/**
+ * Effective-stock decomposition for one (node,sku), for the engine trace. Falls back to treating all
+ * stock as on-hand when no breakdown is supplied (e.g. unit tests calling rebalance without options),
+ * preserving the invariant that the four components sum to effective_stock.
+ */
+function effTrace(breakdown: Map<string, StockBreakdown> | undefined, nodeId: string, sku: string, fallbackStock: number): EffectiveStockTrace {
+  const b = breakdown?.get(`${nodeId}__${sku}`)
+  if (b) {
+    return { ...b, effective_stock: b.on_hand + b.in_transit + b.scheduled_po_inbound + b.returns }
+  }
+  return { on_hand: fallbackStock, in_transit: 0, scheduled_po_inbound: 0, returns: 0, open_po_qty: 0, effective_stock: fallbackStock }
 }
 
 export interface RebalanceResult {
@@ -52,6 +67,7 @@ interface Shortfall {
   shortfall_qty: number
   avg_daily: number
   current_stock: number
+  lead_time: number // the dest-inbound lead time used in projected_doh (≠ chosen source lane LT)
 }
 
 interface CandidateEval {
@@ -69,6 +85,7 @@ export function rebalance(inputs: ParsedInputs, options?: RebalanceOptions): Reb
     minTransferQty: options?.minTransferQty ?? DEFAULTS.minTransferQty,
     weights: { ...DEFAULTS.weights, ...options?.weights },
     restrictToCluster: options?.restrictToCluster ?? DEFAULTS.restrictToCluster,
+    stockBreakdown: options?.stockBreakdown,
   }
   const { clusters, inventory, norms, forecast, leadTimes } = inputs
 
@@ -142,7 +159,7 @@ export function rebalance(inputs: ParsedInputs, options?: RebalanceOptions): Reb
       const projectedDoh = projectedInv / daily
       if (projectedDoh < normDoh) {
         const shortfallQty = Math.ceil((normDoh - projectedDoh) * daily)
-        shortfalls.push({ node_id: nodeId, sku, projected_doh: projectedDoh, norm_doh: normDoh, shortfall_qty: shortfallQty, avg_daily: daily, current_stock: stock })
+        shortfalls.push({ node_id: nodeId, sku, projected_doh: projectedDoh, norm_doh: normDoh, shortfall_qty: shortfallQty, avg_daily: daily, current_stock: stock, lead_time: minLt })
       }
     })
   })
@@ -271,6 +288,26 @@ export function rebalance(inputs: ParsedInputs, options?: RebalanceOptions): Reb
 
     const transferType: TransferType = winner.cluster_id === destClusterId ? 'intra-cluster' : 'inter-cluster'
 
+    // X-Ray engine trace (Chunk 1): the EXACT intermediates that produced transfer_qty, captured here
+    // so the drill-down is value-preserving. shortfall_qty + source_surplus are the actual clamp inputs;
+    // projected_doh uses sf.lead_time (a dest-inbound LT), distinct from chosen_source_lead_time (winner.lt).
+    const srcAvgDaily = avgDemand[srcKey] ?? 0
+    const srcNorm = normMap[srcKey] ?? 0
+    const engineTrace: EngineTrace = {
+      shortfall_qty: sf.shortfall_qty,
+      dest_avg_daily: sf.avg_daily,
+      dest_norm_doh: sf.norm_doh,
+      source_surplus: winner.surplus,
+      source_avg_daily: srcAvgDaily,
+      source_norm_doh: srcNorm,
+      projected_doh: sf.projected_doh,
+      projected_doh_lead_time: sf.lead_time,
+      min_transfer_qty: opts.minTransferQty,
+      chosen_source_lead_time: winner.lt!,
+      dest_effective: effTrace(opts.stockBreakdown, sf.node_id, sf.sku, sf.current_stock),
+      source_effective: effTrace(opts.stockBreakdown, winner.node_id, sf.sku, srcStock),
+    }
+
     recs.push({
       rank: 0,
       sku: sf.sku,
@@ -300,6 +337,7 @@ export function rebalance(inputs: ParsedInputs, options?: RebalanceOptions): Reb
       source_forecast_qty: demandMap[srcKey] ?? 0,
       dest_forecast_qty: demandMap[`${sf.node_id}__${sf.sku}`] ?? 0,
       rejected_sources: rejectedSources,
+      engine_trace: engineTrace,
       reasoning: '',
       status: 'pending',
     })

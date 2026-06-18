@@ -80,7 +80,7 @@ function remediation(i: ActionInput): { action: ActionType; qty: number; bridgeQ
     : !i.viableTransfer
       ? `No viable transfer source for this SKU — raise a PO of ${topUp}u toward the order-up-to level.`
       : `Network short and no covering PO — raise a PO of ${topUp}u toward the order-up-to level.`
-  return { action: 'order_topup', qty: topUp, bridgeQty: 0, rationale: why }
+  return { action: 'raise_po', qty: topUp, bridgeQty: 0, rationale: why }
 }
 
 export function planAction(i: ActionInput): ActionResult {
@@ -97,7 +97,7 @@ export function planAction(i: ActionInput): ActionResult {
       const S = orderUpToLevel(i.normDoh, i.reviewFreqDays, i.avgDailyDemand)
       if (i.effectiveStock < S) {
         const topUp = topUpQty(S, i.effectiveStock, i.openPoQty)
-        if (topUp > 0) return { action: 'po_review', severity: 'low', requiresApproval: false, rationale: `Periodic review: below the order-up-to level — optional top-up of ${topUp}u.`, qty: topUp, bridgeQty: 0, autoEligible: true }
+        if (topUp > 0) return { action: 'raise_po', severity: 'low', requiresApproval: false, rationale: `Periodic review: below the order-up-to level — optional top-up of ${topUp}u.`, qty: topUp, bridgeQty: 0, autoEligible: true }
       }
       return { action: 'none', severity: 'low', requiresApproval: false, rationale: 'Healthy and at/above the order-up-to level — no action.', qty: 0, bridgeQty: 0, autoEligible: false }
     }

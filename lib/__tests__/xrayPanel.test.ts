@@ -24,7 +24,7 @@ const rec: any = {
   },
 }
 
-// A buy-side ActionInput that yields order_topup (below_norm + no viable transfer → Case 4).
+// A buy-side ActionInput that yields raise_po (below_norm + no viable transfer → Case 4).
 const buyInput: ActionInput = {
   band: 'below_norm', effectiveStock: 100, ssUnits: 50, normUnits: 400,
   normDoh: 30, avgDailyDemand: 10, nationalSufficient: false, openPoQty: 0,
@@ -40,9 +40,9 @@ describe('xrayFormat — value-source guardrail (invariant 1)', () => {
   })
 
   it('nodeValue returns node.value unchanged (string)', () => {
-    const n: ValueNode = { id: 'x', label: 'L', value: 'order_topup', trust: baseTrust }
-    expect(nodeValue(n)).toBe('order_topup')
-    expect(formatNodeValue(n)).toBe('order_topup')
+    const n: ValueNode = { id: 'x', label: 'L', value: 'raise_po', trust: baseTrust }
+    expect(nodeValue(n)).toBe('raise_po')
+    expect(formatNodeValue(n)).toBe('raise_po')
   })
 })
 
@@ -67,7 +67,7 @@ describe('root.value === the engine number (invariant 1)', () => {
 
   it('buy-side tree root === action.qty', () => {
     const action = planAction(buyInput)
-    expect(action.action).toBe('order_topup')
+    expect(action.action).toBe('raise_po')
     const tree = buildOrderTopupTree({ input: buyInput, action, nodeId: 'LKO', sku: 'SKU-1' })
     expect(nodeValue(tree.root)).toBe(action.qty)
   })

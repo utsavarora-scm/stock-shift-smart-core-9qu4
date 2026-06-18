@@ -1,0 +1,10 @@
+po_id,node_id,sku,qty,status,appointment_date,raised_date,vendor_id,expedite_eligible,expedite_lead_days,expedite_cost_per_unit
+PO-7001,N002,SKU-F600,600,scheduled,2026-06-17,2026-06-05,VEND-04,,,
+PO-7002,N006,SKU-A100,500,scheduled,2026-06-18,2026-06-06,VEND-01,true,2,12
+PO-7003,N005,SKU-B200,100,in_transit,2026-06-19,2026-06-07,VEND-02,,,
+PO-7004,N008,SKU-E500,200,scheduled,2026-06-18,2026-06-06,VEND-03,,,
+PO-7005,N003,SKU-D400,250,scheduled,2026-06-17,2026-06-05,VEND-03,,,
+PO-5001,N010,SKU-C300,200,open,,2026-06-10,VEND-01,,,
+PO-5002,N007,SKU-B200,120,open,,2026-06-11,VEND-02,,,
+PO-5003,N006,SKU-A100,300,received,2026-06-01,2026-05-20,VEND-01,,,
+PO-5004,N005,SKU-B200,80,cancelled,,2026-06-02,VEND-02,,,

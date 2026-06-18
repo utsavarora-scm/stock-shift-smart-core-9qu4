@@ -11,6 +11,7 @@
 
 import type {
   CoverageRow,
+  EffectiveStockTrace,
   FulfillmentResult,
   NetworkTier,
   NodeStateRow,
@@ -19,6 +20,7 @@ import type {
   PlanningInputV2,
   Recommendation,
   SalesFulfillmentResult,
+  StockBreakdown,
 } from './types'
 import {
   availabilityPct,
@@ -194,10 +196,17 @@ function runWaterfall(
   }
 }
 
+/** Map a per-(node,sku) StockBreakdown → the persisted trace (adds the derived effective_stock total). */
+function toEffectiveTrace(b?: StockBreakdown): EffectiveStockTrace | undefined {
+  if (!b) return undefined
+  return { ...b, effective_stock: b.on_hand + b.in_transit + b.scheduled_po_inbound + b.returns }
+}
+
 export function computeFulfillment(
   inputs: ParsedInputs,
   planning: PlanningInputV2,
   recommendations: Recommendation[] = [],
+  breakdown?: Map<string, StockBreakdown>,
 ): { fulfillment: FulfillmentResult; nodeStates: NodeStateRow[] } {
   const { meta, derived } = buildNodeMeta(inputs)
   const dimsFor = buildSkuDimensionLookup(planning)
@@ -237,8 +246,12 @@ export function computeFulfillment(
   // Remediation inputs (PRD remediation §1/§3): SS days, open-PO qty, national rollup.
   const ssDaysMap = new Map<string, number>()
   planning.safety_stock.forEach(s => ssDaysMap.set(`${s.node_id}__${s.sku}`, s.safety_stock_days))
+  // open_po_qty = OPEN-status POs only (the subtracted buy-signal term). scheduled/in_transit POs are
+  // already folded into effective stock by buildEffectiveInputs, so summing them here would double-count.
   const openPoQtyMap = new Map<string, number>()
-  planning.open_pos.forEach(p => { const k = `${p.node_id}__${p.sku}`; openPoQtyMap.set(k, (openPoQtyMap.get(k) || 0) + p.qty) })
+  planning.purchase_orders
+    .filter(p => p.status === 'open')
+    .forEach(p => { const k = `${p.node_id}__${p.sku}`; openPoQtyMap.set(k, (openPoQtyMap.get(k) || 0) + p.qty) })
 
   // National rollup per SKU: Σ effective stock, Σ norm units, Σ daily demand across nodes.
   const natEff = new Map<string, number>(); const natNorm = new Map<string, number>(); const natDaily = new Map<string, number>()
@@ -336,6 +349,7 @@ export function computeFulfillment(
       node_name: m.node_name, cluster_id: m.cluster_id, zone: m.zone, tier: m.tier, parent_node_id: m.parent_node_id,
       bu: dims.bu, vertical: dims.vertical, category: dims.category, seller_type: dims.seller_type, seller_id: dims.seller_id,
       current_stock: Math.round(stock * 100) / 100,
+      effective_stock_breakdown: toEffectiveTrace(breakdown?.get(k)),
       norm_doh: normDoh,
       avg_daily_demand: Math.round(avgDaily * 100) / 100,
       projected_doh: Number.isFinite(projDoh) ? Math.round(projDoh * 100) / 100 : 999,

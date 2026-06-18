@@ -12,9 +12,9 @@ const forecastProv: InputProvenance = { source_file: 'forecast.csv', row: 2 }
 
 function emptyPlanning(): PlanningInputV2 {
   return {
-    scheduled_pos: [], in_transit_transfers: [], adjustment_assumptions: [],
+    purchase_orders: [], in_transit_transfers: [], adjustment_assumptions: [],
     sku_economics: [], warehouse_capacity: [], category_mix_constraints: [],
-    lane_overrides: [], sku_master: [], safety_stock: [], open_pos: [],
+    lane_overrides: [], sku_master: [], safety_stock: [],
     actuals: [], data_quality_flags: [], validation_issues: [],
   }
 }

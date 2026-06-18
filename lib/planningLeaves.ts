@@ -97,6 +97,39 @@ export function buildOnOrderLeaf(prov: InputProvenance, onOrderQty: number): Val
 }
 
 /**
+ * Generic raw-input leaf (trust terminal) for a provenance-backed value that has no specialised
+ * builder — the X-Ray transfer/raise-PO drill-down uses it for effective-stock components and norm
+ * leaves so each one points at its own source file and carries an honest "Destination …"/"Source …"
+ * label. value is passed through (value-preserving); no anomaly flags (those arrive in 5B).
+ */
+export function buildRawLeaf(
+  id: string, label: string, prov: InputProvenance, value: number, unit: string = 'units',
+): ValueNode {
+  return leafNode({ id, label, value, unit, provenance: prov, trust: buildTrust(prov, [], 0.9) })
+}
+
+/**
+ * Min-transfer-qty leaf — the clamp floor on a transfer (config constant, default 10), not a CSV row.
+ * isDefault=true when the system default was used (no configured override).
+ */
+export function buildMinTransferQtyLeaf(minTransferQty: number, isDefault?: boolean): ValueNode {
+  const prov: InputProvenance = isDefault
+    ? { source_file: 'config', is_default: true }
+    : { source_file: 'config' }
+  const flags: AnomalyFlag[] = isDefault
+    ? [{ kind: 'default_used', severity: 'info', detail: 'System default — no configured value uploaded' }]
+    : []
+  return leafNode({
+    id: 'config:min_transfer_qty',
+    label: 'Min Transfer Qty',
+    value: minTransferQty,
+    unit: 'units',
+    provenance: prov,
+    trust: buildTrust(prov, flags, 0.9),
+  })
+}
+
+/**
  * Review-period leaf. Configuration constant, not a CSV row — no prov.
  * id: "config:review_freq_days" (no node/sku prefix).
  */

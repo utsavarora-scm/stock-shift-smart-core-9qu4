@@ -16,11 +16,13 @@
  */
 
 import type {
-  AnomalyFlag, DataQualityFlagType, InputProvenance, Recommendation, ValueNode, ValueNodeRef,
+  AnomalyFlag, DataQualityFlagType, EffectiveStockTrace, InputProvenance, Recommendation,
+  ValueNode, ValueNodeRef, ValueNodeTrust,
 } from './types'
 import { node } from './valueNode'
 import {
-  buildForecastLeaf, buildLeadTimeLeaf, buildOnHandLeaf, buildOnOrderLeaf, buildReviewPeriodLeaf,
+  buildForecastLeaf, buildLeadTimeLeaf, buildMinTransferQtyLeaf, buildOnHandLeaf, buildOnOrderLeaf,
+  buildRawLeaf, buildReviewPeriodLeaf,
 } from './planningLeaves'
 import type { ActionInput, ActionResult } from './actionPlanner'
 import { orderUpToLevel } from './metrics'
@@ -48,6 +50,52 @@ function minChildConfidence(children: ValueNode[]): number {
   return Math.min(...children.map(c => c.trust.confidence))
 }
 
+/** Trust for an internal (formula) node, derived from the LEAVES in its subtree (pass leaves only,
+ *  not internal children, so anomaly flags aren't double-counted). */
+function subtreeTrust(leaves: ValueNode[]): ValueNodeTrust {
+  return {
+    freshness: 'unknown',
+    completeness: 'derived',
+    anomaly_flags: aggregateAnomalyFlags(leaves),
+    confidence: minChildConfidence(leaves),
+  }
+}
+
+const round1 = (x: number) => Math.round(x * 10) / 10
+
+/** The four effective-stock components, in canonical order, with their true source files. */
+const EFFECTIVE_LEAF_SPEC: { role: 'on_hand' | 'in_transit' | 'scheduled_po_inbound' | 'returns'; label: string; file: string }[] = [
+  { role: 'on_hand',               label: 'On Hand',              file: 'inventory.csv' },
+  { role: 'in_transit',            label: 'In Transit',           file: 'in_transit_transfers.csv' },
+  { role: 'scheduled_po_inbound',  label: 'Scheduled PO Inbound', file: 'purchase_orders.csv' },
+  { role: 'returns',               label: 'Returns Adjustment',   file: 'adjustment_assumptions.csv' },
+]
+
+/**
+ * Effective-stock internal node (value === eff.effective_stock) + its 4 raw component leaves.
+ * `side` disambiguates Destination vs Source on the leaf labels; `entity` keeps ids unique across
+ * the two sides. The four leaf values sum to eff.effective_stock by construction
+ * (computeStockBreakdown), so this node can never drift from the engine's effective stock.
+ * Shared by the transfer tree (Chunk 2) and the raise-PO tree (Chunk 4).
+ */
+export function buildEffectiveStockNode(
+  entity: string, side: 'Destination' | 'Source', eff: EffectiveStockTrace,
+): { node: ValueNode; leaves: ValueNode[] } {
+  const leaves = EFFECTIVE_LEAF_SPEC.map(spec =>
+    buildRawLeaf(`${entity}:${spec.role}`, `${side} ${spec.label}`, { source_file: spec.file }, eff[spec.role]),
+  )
+  const effNode = node({
+    id: `${entity}:effective_stock`,
+    label: `${side} Effective Stock`,
+    value: eff.effective_stock,
+    unit: 'units',
+    formula_id: 'effective_stock',
+    inputs: EFFECTIVE_LEAF_SPEC.map((spec, i) => ({ role: spec.role, node_id: leaves[i].id })),
+    trust: subtreeTrust(leaves),
+  })
+  return { node: effNode, leaves }
+}
+
 // ── A. Transfer decision node ──────────────────────────────────────────────────
 
 export interface PoDecisionNodeContext {
@@ -66,8 +114,167 @@ export interface PoDecisionNodeContext {
   destOutlierCtx?: ForecastOutlierContext
 }
 
-/** Full transfer tree: root (value === rec.transfer_qty) + the 4 raw input leaves. */
+/**
+ * Real transfer drill-down (X-Ray Chunk 2) — mirrors the rebalancer chain that produced
+ * transfer_qty, reading EVERY intermediate from the persisted engine_trace so each node's value is
+ * the exact number the engine used (value-preservation), never re-derived here:
+ *
+ *   transfer_qty = clamp(min_transfer_qty, shortfall_qty, source_surplus)
+ *    ├─ min_transfer_qty                                                    (config leaf)
+ *    ├─ shortfall_qty = ceil((norm_doh − projected_doh) × avg_daily)
+ *    │   ├─ projected_doh = (dest_effective − avg_daily × lead_time) / avg_daily
+ *    │   │   ├─ Destination Effective Stock  (on_hand+in_transit+scheduled_po_inbound+returns)
+ *    │   │   ├─ Destination Avg Daily Demand
+ *    │   │   └─ Inbound Lead Time
+ *    │   ├─ Destination Norm DOH
+ *    │   └─ Destination Avg Daily Demand     (shared leaf)
+ *    └─ source_surplus = source_effective − source_avg_daily × source_norm_doh
+ *        ├─ Source Effective Stock           (4 leaves)
+ *        ├─ Source Avg Daily Demand
+ *        └─ Source Norm DOH
+ */
+function buildRealTransferTree(ctx: PoDecisionNodeContext): PoDecisionTree {
+  const { rec } = ctx
+  const t = rec.engine_trace!
+  const brief = rec.decision_brief
+  const destEntity = `${rec.dest_node}@${rec.sku}`
+  const sourceEntity = `${rec.source_node}@${rec.sku}`
+
+  // ── Destination leaves (values from the trace, NOT the rounded brief) ──
+  const destDemand: ValueNode = {
+    ...buildForecastLeaf(
+      rec.dest_node, rec.sku,
+      ctx.prov?.destDemand ?? { source_file: 'forecast.csv' },
+      t.dest_avg_daily, ctx.destDataQualityFlag, ctx.destOutlierCtx,
+    ),
+    label: 'Destination Avg Daily Demand',   // id stays `${dest}@${sku}:avg_daily_demand`
+  }
+  const destNorm = buildRawLeaf(`${destEntity}:norm_doh`, 'Destination Norm DOH', { source_file: 'holding_norms.csv' }, t.dest_norm_doh, 'days')
+  // For any EMITTED transfer rec the chosen source has a lane into dest, so projected_doh_lead_time
+  // came from real lane data (≥1) — honestly not a default (the old "0 days, real" bug is gone).
+  const destLeadTime: ValueNode = {
+    ...buildLeadTimeLeaf(ctx.prov?.leadTime ?? { source_file: 'lead_times.csv' }, t.projected_doh_lead_time, false),
+    id: `${destEntity}:lead_time_days`,
+    label: 'Inbound Lead Time',
+  }
+  const { node: destEff, leaves: destEffLeaves } = buildEffectiveStockNode(destEntity, 'Destination', t.dest_effective)
+
+  const projectedDohLeaves = [...destEffLeaves, destDemand, destLeadTime]
+  const projectedDoh = node({
+    id: `${destEntity}:projected_doh`,
+    label: 'Projected DOH',
+    value: t.projected_doh,                  // unrounded trace value
+    unit: 'days',
+    formula_id: 'projected_doh',
+    inputs: [
+      { role: 'effective_stock', node_id: destEff.id },
+      { role: 'avg_daily', node_id: destDemand.id },
+      { role: 'lead_time', node_id: destLeadTime.id },
+    ],
+    trust: subtreeTrust(projectedDohLeaves),
+  })
+
+  const shortfallLeaves = [...projectedDohLeaves, destNorm]
+  const shortfall = node({
+    id: `${destEntity}:shortfall_qty`,
+    label: 'Shortfall Qty',
+    value: t.shortfall_qty,
+    unit: 'units',
+    formula_id: 'shortfall_qty',
+    // Override: registry shortfall_qty is the buy-side def (max(0, norm_units − stock)); the transfer
+    // shortfall is the rebalancer's ceil((norm_doh − projected_doh) × avg_daily).
+    formula_human: 'ceil((norm_doh − projected_doh) × avg_daily)',
+    inputs: [
+      { role: 'projected_doh', node_id: projectedDoh.id },
+      { role: 'norm_doh', node_id: destNorm.id },
+      { role: 'avg_daily', node_id: destDemand.id },
+    ],
+    trust: subtreeTrust(shortfallLeaves),
+  })
+
+  // ── Source leaves ──
+  const sourceDemand = buildRawLeaf(`${sourceEntity}:avg_daily_demand`, 'Source Avg Daily Demand', { source_file: 'forecast.csv' }, t.source_avg_daily)
+  const sourceNorm = buildRawLeaf(`${sourceEntity}:norm_doh`, 'Source Norm DOH', { source_file: 'holding_norms.csv' }, t.source_norm_doh, 'days')
+  const { node: sourceEff, leaves: sourceEffLeaves } = buildEffectiveStockNode(sourceEntity, 'Source', t.source_effective)
+
+  const sourceSurplusLeaves = [...sourceEffLeaves, sourceDemand, sourceNorm]
+  const sourceSurplus = node({
+    id: `${sourceEntity}:source_surplus`,
+    label: 'Source Surplus',
+    value: t.source_surplus,
+    unit: 'units',
+    formula_id: 'source_surplus',
+    inputs: [
+      { role: 'effective_stock', node_id: sourceEff.id },
+      { role: 'avg_daily', node_id: sourceDemand.id },
+      { role: 'norm_doh', node_id: sourceNorm.id },
+    ],
+    trust: subtreeTrust(sourceSurplusLeaves),
+  })
+
+  const minTransfer = buildMinTransferQtyLeaf(t.min_transfer_qty)
+
+  // ── Explanation byproducts ──
+  const allLeaves = [minTransfer, ...shortfallLeaves, ...sourceSurplusLeaves]
+  const alternatives = brief?.alternatives ?? []
+  const decision_path = brief
+    ? [`chosen_source:${brief.inputs_snapshot.chosen_source ?? rec.source_node}`, `bound_by:${brief.binding_constraint}`, ...brief.drivers]
+    : [`chosen_source:${rec.source_node}`]
+  const counterfactual = {
+    if_no_action: {
+      description: `${rec.dest_node_name || rec.dest_node} projected to ${round1(t.projected_doh)}d cover vs ${t.dest_norm_doh}d norm` +
+        (t.shortfall_qty > 0 ? `; ${t.shortfall_qty}u short` : ''),
+      severity: t.projected_doh < 1 ? 'critical' : 'high',
+    },
+  }
+  // confidence: reuse the brief's already-capped value when present (never double-cap); else worst-leaf.
+  const confidence = rec.confidence ?? minChildConfidence(allLeaves)
+
+  const root = node({
+    id: `${destEntity}:transfer_qty`,
+    label: 'Transfer Qty',
+    value: rec.transfer_qty,                 // engine output, passed through — never recomputed
+    unit: 'units',
+    formula_id: 'transfer_qty',
+    inputs: [
+      { role: 'min_transfer_qty', node_id: minTransfer.id },
+      { role: 'shortfall_qty', node_id: shortfall.id },
+      { role: 'source_surplus', node_id: sourceSurplus.id },
+    ],
+    alternatives,
+    decision_path,
+    counterfactual,
+    trust: {
+      freshness: 'unknown',
+      completeness: 'derived',
+      anomaly_flags: aggregateAnomalyFlags(allLeaves),
+      confidence,
+    },
+  })
+
+  const nodes: Record<string, ValueNode> = {}
+  ;[
+    root, minTransfer, shortfall, projectedDoh, destEff, ...destEffLeaves, destDemand, destNorm, destLeadTime,
+    sourceSurplus, sourceEff, ...sourceEffLeaves, sourceDemand, sourceNorm,
+  ].forEach(n => { nodes[n.id] = n })
+  return { root, nodes }
+}
+
+/**
+ * Full transfer tree. New runs carry a Chunk-1 engine_trace → real intermediate drill-down
+ * (buildRealTransferTree). Trace-less legacy recs fall back to the flat 4-leaf tree below — still
+ * value-preserving at the root, just without the intermediate chain.
+ */
 export function buildPoDecisionTree(ctx: PoDecisionNodeContext): PoDecisionTree {
+  if (ctx.rec.engine_trace) return buildRealTransferTree(ctx)
+  return buildFlatTransferTree(ctx)
+}
+
+/**
+ * Legacy FLAT transfer tree — root (value === rec.transfer_qty) over the 4 raw leaves, no real
+ * intermediate chain. Used only for trace-less recs (persisted before the Chunk-1 engine_trace).
+ */
+function buildFlatTransferTree(ctx: PoDecisionNodeContext): PoDecisionTree {
   const { rec } = ctx
   const brief = rec.decision_brief
   const snap = brief?.inputs_snapshot
@@ -177,8 +384,8 @@ export interface OrderTopupNodeContext {
 /** Full buy-side tree: root (value === action.qty) → top_up_qty over S, effective stock, open PO. */
 export function buildOrderTopupTree(ctx: OrderTopupNodeContext): PoDecisionTree {
   const { input, action } = ctx
-  if (action.action !== 'order_topup') {
-    throw new Error(`buildOrderTopupTree expects an order_topup action, got "${action.action}"`)
+  if (action.action !== 'raise_po') {
+    throw new Error(`buildOrderTopupTree expects a raise_po action, got "${action.action}"`)
   }
   const nodeId = ctx.nodeId ?? 'node'
   const sku = ctx.sku ?? 'sku'
@@ -222,7 +429,7 @@ export function buildOrderTopupTree(ctx: OrderTopupNodeContext): PoDecisionTree 
     `${entity}:effective_stock`,
   )
   const openPoQty = reId(
-    buildOnOrderLeaf(ctx.prov?.onOrder ?? { source_file: 'open_pos.csv' }, input.openPoQty),
+    buildOnOrderLeaf(ctx.prov?.onOrder ?? { source_file: 'purchase_orders.csv' }, input.openPoQty),
     `${entity}:open_po_qty`,
   )
 
@@ -245,7 +452,7 @@ export function buildOrderTopupTree(ctx: OrderTopupNodeContext): PoDecisionTree 
       `band:${input.band}`,
       `national_sufficient:${input.nationalSufficient}`,
       `viable_transfer:${input.viableTransfer}`,
-      `action:order_topup`,
+      `action:raise_po`,
     ],
     trust: {
       freshness: 'unknown',

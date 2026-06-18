@@ -26,8 +26,8 @@ function makeInputs(pairs: Array<{ forecast: number; actual: number }>): { input
   }
   const planning: PlanningInputV2 = {
     actuals: pairs.map((p, i) => ({ node_id: 'N1', sku: 'SKU-A', date: `2026-01-0${i + 1}`, actual_qty: p.actual })),
-    safety_stock: [], open_pos: [], sku_economics: [], lane_overrides: [], warehouse_capacity: [],
-    sku_master: [], in_transit_transfers: [], adjustment_assumptions: [], scheduled_pos: [],
+    safety_stock: [], purchase_orders: [], sku_economics: [], lane_overrides: [], warehouse_capacity: [],
+    sku_master: [], in_transit_transfers: [], adjustment_assumptions: [],
     category_mix_constraints: [], data_quality_flags: [], validation_issues: [],
   }
   return { inputs, planning }

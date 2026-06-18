@@ -7,12 +7,14 @@ export interface CsvTemplate {
 
 export const V2_CSV_TEMPLATES: CsvTemplate[] = [
   {
-    name: 'Scheduled POs',
-    filename: 'scheduled_pos.csv',
-    headers: ['po_id', 'node_id', 'sku', 'qty', 'appointment_date', 'vendor_id', 'status', 'expedite_eligible', 'expedite_lead_days', 'expedite_cost_per_unit'],
+    name: 'Purchase Orders',
+    filename: 'purchase_orders.csv',
+    headers: ['po_id', 'node_id', 'sku', 'qty', 'status', 'appointment_date', 'raised_date', 'vendor_id', 'expedite_eligible', 'expedite_lead_days', 'expedite_cost_per_unit'],
     sampleRows: [
-      ['PO-1001', 'N05', 'SKU-A1001', '500', '2026-05-10', 'VEND-01', 'open', 'true', '2', '12'],
-      ['PO-1002', 'N08', 'SKU-B2050', '250', '2026-05-12', '', '', '', '', ''],
+      ['PO-1001', 'N05', 'SKU-A1001', '500', 'scheduled', '2026-05-10', '2026-05-01', 'VEND-01', 'true', '2', '12'],
+      ['PO-1002', 'N08', 'SKU-B2050', '250', 'in_transit', '2026-05-12', '2026-05-02', '', '', '', ''],
+      ['PO-1003', 'N03', 'SKU-A1001', '400', 'open', '', '2026-06-10', 'VEND-01', '', '', ''],
+      ['PO-1004', 'N09', 'SKU-B2050', '150', 'received', '2026-04-28', '2026-04-15', 'VEND-02', '', '', ''],
     ],
   },
   {
@@ -58,15 +60,6 @@ export const V2_CSV_TEMPLATES: CsvTemplate[] = [
     sampleRows: [
       ['N05', 'SKU-A1001', '3'],
       ['N08', 'SKU-B2050', '4'],
-    ],
-  },
-  {
-    name: 'Open POs',
-    filename: 'open_pos.csv',
-    headers: ['po_id', 'node_id', 'sku', 'qty', 'raised_date', 'vendor_id', 'status'],
-    sampleRows: [
-      ['OPO-5001', 'N03', 'SKU-A1001', '400', '2026-06-10', 'VEND-01', 'in_progress'],
-      ['OPO-5002', 'N09', 'SKU-B2050', '150', '2026-06-11', 'VEND-02', 'created'],
     ],
   },
   {
@@ -125,20 +118,29 @@ Blank numeric fields mean "unknown/not provided", not zero, except where this gu
 - warning: the row is usable but a calculation is degraded.
 - insight: a business issue should be visible to the planner.
 
-## scheduled_pos.csv
+## purchase_orders.csv
 
-Required columns when uploaded: po_id, node_id, sku, qty, appointment_date.
+One unified PO ledger (replaces the old scheduled_pos.csv + open_pos.csv split). The **status** column — not which file a PO is in — decides how each PO is used, so every PO is counted in exactly one place:
 
-Optional columns: vendor_id, status, expedite_eligible, expedite_lead_days, expedite_cost_per_unit.
+- **open** (or created): NOT in effective stock. Feeds the buy signal as open_po_qty (the subtracted term) and lets the Action Center offer Schedule Appointment when an open PO would cover the norm.
+- **scheduled** / **in_transit**: confirmed inbound → counted as effective stock (the "scheduled PO inbound" component).
+- **received** (or closed / completed): already in on-hand → excluded from all recommendations, but retained in the ledger for analytics (lead-time variability, order frequency, MOQ/AOQ).
+- **cancelled**: excluded.
+
+A single SKU×node may hold many POs across statuses at once — that is normal; one status per PO means no double-count.
+
+Required columns when uploaded: po_id, node_id, sku, qty, status.
+
+Optional columns: appointment_date, raised_date, vendor_id, expedite_eligible, expedite_lead_days, expedite_cost_per_unit.
 
 Fallbacks:
 
-- Blank status is treated as open.
-- Blank vendor_id still allows the PO to count as inbound supply, but vendor metadata cannot be linked.
-- Blank expedite_eligible is treated as false.
-- If expedite_eligible is false, expedite lead days and cost are ignored.
+- **Status is required.** A blank or unrecognized status REJECTS the row with a validation error (no silent default).
+- appointment_date is optional; it is used to time confirmed inbound against a recommendation's arrival date.
+- Blank vendor_id still allows the PO to count, but vendor metadata cannot be linked.
+- Blank expedite_eligible is treated as false. If false, expedite lead days and cost are ignored.
 - If expedite_eligible is true but expedite_lead_days is blank, no expedite alternative is created and a data-quality insight is raised.
-- If expedite_eligible is true but expedite_cost_per_unit is blank, the expedite option is feasible but net-benefit is unavailable unless a global default is added later.
+- If expedite_eligible is true but expedite_cost_per_unit is blank, the expedite option is feasible but net-benefit is unavailable.
 
 ## in_transit_transfers.csv
 
@@ -211,11 +213,6 @@ Required columns when uploaded: node_id, sku, safety_stock_days.
 
 Safety stock is expressed in DAYS of cover; units = safety_stock_days × forecast demand. It sets the critical floor: effective stock below SS is a Critical (below-SS) action on the Action Center. Missing rows fall back to using the holding norm (min_doh) as the SS proxy until statistical safety stock is derived from demand/lead-time history.
 
-## open_pos.csv
-
-Required columns when uploaded: po_id, node_id, sku, qty. Optional: raised_date, vendor_id, status.
-
-The open-PO ledger holds all non-cancelled purchase orders that are NOT yet scheduled (created / in-progress / unscheduled). These are distinct from scheduled_pos (which carry an appointment_date and already count as scheduled inbound / effective stock). Open POs are supply on paper awaiting an inbound appointment; the Action Center uses them to choose Schedule Appointment (open PO would cover the norm) vs Order Top-up (no/insufficient open PO). Rows with status cancelled are ignored.
 
 ## warehouse_capacity.csv
 

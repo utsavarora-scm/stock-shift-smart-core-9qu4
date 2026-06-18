@@ -7,7 +7,7 @@ import { Badge } from '@/components/ui/badge'
 import { Progress } from '@/components/ui/progress'
 import { Loader2, Upload, FileText, CheckCircle2, AlertTriangle, X, BarChart3, Clock, Inbox, AlertCircle, Download, SlidersHorizontal, BookOpen, Sparkles } from 'lucide-react'
 import { parseCsv, rebalance } from '@/lib/rebalancer'
-import { buildEffectiveInputs, buildReconciliationReport, detectDataQualityFlags, enrichV2Result, normalizeAdvancedInputs, summarizeV2, type ReconciliationReport } from '@/lib/planningV2'
+import { buildEffectiveInputs, buildReconciliationReport, computeStockBreakdown, detectDataQualityFlags, enrichV2Result, normalizeAdvancedInputs, summarizeV2, type ReconciliationReport } from '@/lib/planningV2'
 import { triageDataQualityFlag, type DataQualityTriage, type DataQualityFlagContext } from '@/lib/agenticHelpers'
 import { computeFulfillment, computeSalesFulfillment } from '@/lib/fulfillment'
 import { computeForecastAccuracy } from '@/lib/forecastAccuracy'
@@ -59,7 +59,7 @@ const CSV_CONFIGS: Omit<CsvFile, 'file' | 'valid' | 'error'>[] = [
 ]
 
 const ADVANCED_CSV_CONFIGS: Omit<CsvFile, 'file' | 'valid' | 'error'>[] = [
-  { name: 'scheduled_pos', label: 'Scheduled POs', requiredColumns: ['po_id', 'node_id', 'sku', 'qty', 'appointment_date'] },
+  { name: 'purchase_orders', label: 'Purchase Orders', requiredColumns: ['po_id', 'node_id', 'sku', 'qty', 'status'] },
   { name: 'in_transit_transfers', label: 'In-Transit Transfers', requiredColumns: ['transfer_id', 'dest_node_id', 'sku', 'qty', 'expected_arrival_date'] },
   { name: 'adjustment_assumptions', label: 'Returns & Cancellations', requiredColumns: [] },
   { name: 'sku_economics', label: 'SKU Economics', requiredColumns: ['sku'] },
@@ -68,7 +68,6 @@ const ADVANCED_CSV_CONFIGS: Omit<CsvFile, 'file' | 'valid' | 'error'>[] = [
   { name: 'lane_overrides', label: 'Lane Overrides', requiredColumns: ['source_node_id', 'dest_node_id'] },
   { name: 'sku_master', label: 'SKU Master', requiredColumns: ['sku'] },
   { name: 'safety_stock', label: 'Safety Stock', requiredColumns: ['node_id', 'sku', 'safety_stock_days'] },
-  { name: 'open_pos', label: 'Open POs', requiredColumns: ['po_id', 'node_id', 'sku', 'qty'] },
   { name: 'actuals', label: 'Actuals (realized demand)', requiredColumns: ['node_id', 'sku', 'date', 'actual_qty'] },
 ]
 
@@ -217,10 +216,13 @@ export default function DashboardSection({
       setFlagContexts(contexts)
       setAdvancedIssues(planning.validation_issues)
       setReconciliation(buildReconciliationReport(inputs, planning))
-      const effectiveInputs = buildEffectiveInputs(inputs, planning)
-      const { recommendations: top50, exceptions: localExceptions } = rebalance(effectiveInputs)
+      // Effective-stock decomposition computed ONCE and threaded into every consumer so the engine
+      // numbers and the X-Ray drill-down can never drift (X-Ray Chunk 1).
+      const stockBreakdown = computeStockBreakdown(inputs, planning)
+      const effectiveInputs = buildEffectiveInputs(inputs, planning, stockBreakdown)
+      const { recommendations: top50, exceptions: localExceptions } = rebalance(effectiveInputs, { stockBreakdown })
       // Fulfillment simulation + NodeState snapshot on post-pipeline effective stock (PRD §4.5).
-      const { fulfillment, nodeStates } = computeFulfillment(effectiveInputs, planning, top50)
+      const { fulfillment, nodeStates } = computeFulfillment(effectiveInputs, planning, top50, stockBreakdown)
       // Post-hoc outcomes from realized demand (PRD §7.2/§8.1) — only when actuals.csv was uploaded.
       const hasActuals = planning.actuals.length > 0
       // Sales fulfillment uses the ORIGINAL on-hand snapshot (pre-pipeline) vs realized demand.
@@ -437,7 +439,7 @@ export default function DashboardSection({
         <CardHeader className="pb-2 flex flex-row items-center justify-between">
           <CardTitle className="text-sm font-semibold">Upload CSV Files</CardTitle>
           <div className="flex items-center gap-3">
-            <a href="#" onClick={(e) => { e.preventDefault(); const files = ['cluster_definition','inventory_snapshot','holding_norms','demand_forecast','lead_times','sku_master','sku_economics','safety_stock','open_pos','scheduled_pos','in_transit_transfers','actuals']; files.forEach((f, i) => setTimeout(() => { const a = document.createElement('a'); a.href = `/samples/${f}.csv`; a.download = `${f}.csv`; document.body.appendChild(a); a.click(); document.body.removeChild(a) }, i * 250)) }} className="flex items-center gap-1.5 text-xs text-primary hover:underline cursor-pointer">
+            <a href="#" onClick={(e) => { e.preventDefault(); const files = ['cluster_definition','inventory_snapshot','holding_norms','demand_forecast','lead_times','sku_master','sku_economics','safety_stock','purchase_orders','in_transit_transfers','actuals']; files.forEach((f, i) => setTimeout(() => { const a = document.createElement('a'); a.href = `/samples/${f}.csv`; a.download = `${f}.csv`; document.body.appendChild(a); a.click(); document.body.removeChild(a) }, i * 250)) }} className="flex items-center gap-1.5 text-xs text-primary hover:underline cursor-pointer">
               <Download className="w-3.5 h-3.5" />Download Samples
             </a>
             <button onClick={() => downloadText('v2_input_upload_guide.md', V2_INPUT_GUIDE)} className="flex items-center gap-1.5 text-xs text-primary hover:underline">

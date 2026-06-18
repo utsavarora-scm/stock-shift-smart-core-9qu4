@@ -126,14 +126,25 @@ export interface ParsedInputs {
   leadTimes: LeadTimeRow[]
 }
 
-export interface ScheduledPoRow {
+/**
+ * Unified purchase-order ledger row (replaces the old scheduled_pos.csv + open_pos.csv split).
+ * STATUS — not the file — decides the bucket, so a PO is counted in exactly one place:
+ *   open       → NOT in effective stock; feeds open_po_qty (the subtracted buy-signal term)
+ *   scheduled  → confirmed inbound, IN effective stock
+ *   in_transit → confirmed inbound, IN effective stock
+ *   received   → already in on-hand; excluded from all recommendations (retained for analytics)
+ *   cancelled  → excluded
+ * One SKU×node may hold many POs across statuses simultaneously — that is normal.
+ */
+export interface PurchaseOrderRow {
   po_id: string
   node_id: string
   sku: string
   qty: string
-  appointment_date: string
+  status: string
   vendor_id?: string
-  status?: string
+  raised_date?: string
+  appointment_date?: string
   expedite_eligible?: string
   expedite_lead_days?: string
   expedite_cost_per_unit?: string
@@ -199,16 +210,6 @@ export interface SafetyStockRow {
   safety_stock_days?: string
 }
 
-export interface OpenPoRow {
-  po_id: string
-  node_id: string
-  sku: string
-  qty: string
-  raised_date?: string
-  vendor_id?: string
-  status?: string
-}
-
 export interface CategoryMixConstraintRow {
   node_id: string
   period_type: 'daily' | 'weekly' | string
@@ -230,7 +231,7 @@ export interface LaneOverrideRow {
 }
 
 export interface AdvancedRawInputs {
-  scheduled_pos?: ScheduledPoRow[]
+  purchase_orders?: PurchaseOrderRow[]
   in_transit_transfers?: InTransitTransferRow[]
   adjustment_assumptions?: AdjustmentAssumptionRow[]
   sku_economics?: SkuEconomicsRow[]
@@ -239,7 +240,6 @@ export interface AdvancedRawInputs {
   lane_overrides?: LaneOverrideRow[]
   sku_master?: SkuMasterRow[]
   safety_stock?: SafetyStockRow[]
-  open_pos?: OpenPoRow[]
   actuals?: ActualsRow[]
 }
 
@@ -255,14 +255,18 @@ export interface ValidationIssue {
 
 export type AdjustmentScopeType = 'global' | 'node' | 'sku' | 'category' | 'node_sku' | 'node_category'
 
-export interface NormalizedScheduledPo {
+/** Canonical PO status after normalization. Blank/unrecognized input is rejected at ingest. */
+export type PurchaseOrderStatus = 'open' | 'scheduled' | 'in_transit' | 'received' | 'cancelled'
+
+export interface NormalizedPurchaseOrder {
   po_id: string
   node_id: string
   sku: string
   qty: number
-  appointment_date: string
+  status: PurchaseOrderStatus
   vendor_id?: string
-  status: string
+  raised_date?: string
+  appointment_date?: string
   expedite_eligible: boolean
   expedite_lead_days?: number
   expedite_cost_per_unit?: number
@@ -325,17 +329,6 @@ export interface NormalizedSafetyStock {
   _prov?: InputProvenance
 }
 
-export interface NormalizedOpenPo {
-  po_id: string
-  node_id: string
-  sku: string
-  qty: number
-  raised_date?: string
-  vendor_id?: string
-  status: string
-  _prov?: InputProvenance
-}
-
 export interface NormalizedActual {
   node_id: string
   sku: string
@@ -386,7 +379,7 @@ export interface NormalizedLaneOverride {
 }
 
 export interface PlanningInputV2 {
-  scheduled_pos: NormalizedScheduledPo[]
+  purchase_orders: NormalizedPurchaseOrder[]
   in_transit_transfers: NormalizedInTransitTransfer[]
   adjustment_assumptions: NormalizedAdjustmentAssumption[]
   sku_economics: NormalizedSkuEconomics[]
@@ -395,7 +388,6 @@ export interface PlanningInputV2 {
   lane_overrides: NormalizedLaneOverride[]
   sku_master: NormalizedSkuMaster[]
   safety_stock: NormalizedSafetyStock[]
-  open_pos: NormalizedOpenPo[]
   /** Realized demand per (node, sku, date) — empty when actuals.csv is absent. */
   actuals: NormalizedActual[]
   /** SKU-nodes whose demand signal is censored/untrustworthy (lost-sales or missing-SOH). */
@@ -470,6 +462,46 @@ export interface RecommendationCandidate {
   reason_codes: string[]
 }
 
+/**
+ * Effective-stock decomposition for ONE (node, sku) (X-Ray Chunk 1). The first four components
+ * sum to effective_stock — the basis for every transfer/raise-PO calc. open_po_qty is NOT part of
+ * effective_stock; it is the separate subtracted term in the raise-PO formula. Produced by
+ * computeStockBreakdown() so the engine and the drill-down read the SAME numbers.
+ */
+export interface StockBreakdown {
+  on_hand: number              // inventory.csv
+  in_transit: number           // in_transit_transfers.csv
+  scheduled_po_inbound: number // purchase_orders.csv, status ∈ {scheduled, in_transit}
+  returns: number              // adjustment_assumptions.csv
+  open_po_qty: number          // purchase_orders.csv, status = open (separate; NOT in effective_stock)
+}
+
+/** StockBreakdown plus the derived effective_stock total, persisted on the engine trace / node state. */
+export interface EffectiveStockTrace extends StockBreakdown {
+  effective_stock: number      // on_hand + in_transit + scheduled_po_inbound + returns
+}
+
+/**
+ * The EXACT engine intermediates behind a transfer recommendation (X-Ray Chunk 1), captured in
+ * rebalance() at the moment the rec is produced so the drill-down is value-preserving and never
+ * re-derives a number. shortfall_qty/source_surplus are the actual clamp inputs;
+ * projected_doh_lead_time is the dest-inbound lead time used in projected_doh (≠ chosen_source_lead_time).
+ */
+export interface EngineTrace {
+  shortfall_qty: number
+  dest_avg_daily: number
+  dest_norm_doh: number
+  source_surplus: number
+  source_avg_daily: number
+  source_norm_doh: number
+  projected_doh: number
+  projected_doh_lead_time: number
+  min_transfer_qty: number
+  chosen_source_lead_time: number
+  dest_effective: EffectiveStockTrace
+  source_effective: EffectiveStockTrace
+}
+
 export interface Recommendation {
   _id?: string
   run_id?: string
@@ -533,6 +565,8 @@ export interface Recommendation {
   // Decision-quality foundation (PRD §7.5). Attached at generation time.
   decision_brief?: DecisionBrief
   confidence?: number
+  // X-Ray engine trace (Chunk 1): the EXACT intermediates rebalance() used, for a value-preserving drill-down.
+  engine_trace?: EngineTrace
   // Dormant autonomy seeds (PRD §7.8) — populated, not yet acted on.
   reversibility?: 'reversible' | 'partially_reversible' | 'irreversible'
   value?: number
@@ -577,7 +611,10 @@ export interface DecisionBrief {
 
 export type NodePosition = 'below_ss' | 'below_norm' | 'healthy' | 'excess'
 
-export type ActionType = 'schedule_appointment' | 'transfer' | 'order_topup' | 'bridge_transfer_plus_po' | 'po_review' | 'redeploy' | 'liquidate' | 'none'
+// 'raise_po' unifies the former order_topup (below-norm/below-ss purchase) and po_review (healthy-band
+// optional top-up): one action, qty = raise_po_qty = max(0, order_up_to_level − effective_stock − open_po_qty).
+// schedule_appointment stays distinct (pull in an existing open PO, not a fresh order).
+export type ActionType = 'schedule_appointment' | 'transfer' | 'raise_po' | 'bridge_transfer_plus_po' | 'redeploy' | 'liquidate' | 'none'
 
 /** Per-(run,node,sku) snapshot persisted so Briefing/Excess work from the last run (PRD §4.3). */
 export interface NodeStateRow {
@@ -595,6 +632,8 @@ export interface NodeStateRow {
   seller_type?: string
   seller_id?: string
   current_stock: number // EFFECTIVE stock: on-hand + scheduled inbound + initiated transfer-in
+  // X-Ray Chunk 1: the 4-leaf decomposition of current_stock (sums to effective_stock) + open_po_qty.
+  effective_stock_breakdown?: EffectiveStockTrace
   norm_doh: number
   avg_daily_demand: number
   projected_doh: number

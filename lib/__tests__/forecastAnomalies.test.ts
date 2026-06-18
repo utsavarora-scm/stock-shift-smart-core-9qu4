@@ -16,9 +16,9 @@ function makeInputs(forecastQty: number, nodeId = 'W1', sku = 'SKU-A'): ParsedIn
 
 function makePlanning(actuals: Array<{ node_id: string; sku: string; date: string; actual_qty: number }>): PlanningInputV2 {
   return {
-    scheduled_pos: [], in_transit_transfers: [], adjustment_assumptions: [],
+    purchase_orders: [], in_transit_transfers: [], adjustment_assumptions: [],
     sku_economics: [], warehouse_capacity: [], category_mix_constraints: [],
-    lane_overrides: [], sku_master: [], safety_stock: [], open_pos: [],
+    lane_overrides: [], sku_master: [], safety_stock: [],
     actuals,
     data_quality_flags: [], validation_issues: [],
   }

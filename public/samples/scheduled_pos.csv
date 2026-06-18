@@ -1,6 +1,0 @@
-po_id,node_id,sku,qty,appointment_date,vendor_id,status,expedite_eligible,expedite_lead_days,expedite_cost_per_unit
-PO-7001,N002,SKU-F600,600,2026-06-17,VEND-04,scheduled,,,
-PO-7002,N006,SKU-A100,500,2026-06-18,VEND-01,scheduled,true,2,12
-PO-7003,N005,SKU-B200,100,2026-06-19,VEND-02,scheduled,,,
-PO-7004,N008,SKU-E500,200,2026-06-18,VEND-03,confirmed,,,
-PO-7005,N003,SKU-D400,250,2026-06-17,VEND-03,scheduled,,,

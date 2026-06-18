@@ -47,9 +47,8 @@ function recLeadTimeDays(rec: any): number | undefined {
 const ACTION_META: Record<ActionType, { label: string; icon: any; tone: string }> = {
   schedule_appointment: { label: 'Schedule appointment', icon: Calendar, tone: 'text-blue-600' },
   transfer: { label: 'Transfer', icon: ArrowLeftRight, tone: 'text-primary' },
-  order_topup: { label: 'Raise PO', icon: ShoppingCart, tone: 'text-blue-600' },
+  raise_po: { label: 'Raise PO', icon: ShoppingCart, tone: 'text-blue-600' },
   bridge_transfer_plus_po: { label: 'Bridge + PO', icon: GitBranch, tone: 'text-violet-600' },
-  po_review: { label: 'PO review', icon: ClipboardList, tone: 'text-muted-foreground' },
   redeploy: { label: 'Redeploy', icon: ArrowLeftRight, tone: 'text-emerald-600' },
   liquidate: { label: 'Liquidate', icon: ShoppingCart, tone: 'text-red-600' },
   none: { label: '—', icon: ClipboardList, tone: 'text-muted-foreground' },
@@ -283,7 +282,7 @@ export default function ActionCenterSection({ run, nodeStates, recommendations, 
               {visible.length === 0 && <tr><td colSpan={11} className="text-center text-muted-foreground py-8">No actions for the current filters.</td></tr>}
               {visible.map(({ n, rec, a, input, id, conf }) => {
                 const open = expanded.has(id); const band = BAND[n.position]; const isDropped = dropped.has(id)
-                const xrayable = a.action === 'order_topup' || (a.action === 'transfer' && Boolean(rec?.decision_brief))
+                const xrayable = a.action === 'raise_po' || (a.action === 'transfer' && Boolean(rec?.decision_brief))
                 return (
                   <React.Fragment key={id}>
                     <tr className={`border-b border-border/50 hover:bg-muted/30 ${band?.bar || ''} ${isDropped ? 'opacity-40' : ''}`}>
@@ -315,7 +314,7 @@ export default function ActionCenterSection({ run, nodeStates, recommendations, 
                     {open && <tr className="bg-muted/20 border-b border-border/50"><td colSpan={11} className="px-6 py-3 space-y-3">
                       <p className="text-xs"><span className="font-medium">Recommended:</span> {a.rationale}</p>
                       {rec?.decision_brief ? <BriefView brief={rec.decision_brief} /> : <p className="text-xs text-muted-foreground">No transfer DecisionBrief (action is PO/appointment-side).</p>}
-                      {a.action === 'order_topup' && (
+                      {a.action === 'raise_po' && (
                         <XRayPanel tree={buildOrderTopupTree({ input, action: a, nodeId: n.node_id, sku: n.sku })} kind="buy" />
                       )}
                       {a.action === 'transfer' && rec?.decision_brief && (

@@ -59,7 +59,7 @@ it('[step-3 exit] persisted PO ValueNode value === transfer_qty produced by reba
 })
 
 it('[step-3 exit] persisted PO ValueNode value === action_qty from actionPlanner', () => {
-  // below_norm with no viable transfer → remediation path 4 → order_topup.
+  // below_norm with no viable transfer → remediation path 4 → raise_po.
   // S = orderUpToLevel(20, 7, 10) = min((20+7)*10, 2*200) = 270; topUp = 270 − 50 − 0 = 220.
   const input: ActionInput = {
     band: 'below_norm',
@@ -78,16 +78,16 @@ it('[step-3 exit] persisted PO ValueNode value === action_qty from actionPlanner
     transferLt: 0,
   }
   const action = planAction(input)
-  expect(action.action).toBe('order_topup')
+  expect(action.action).toBe('raise_po')
 
   const Q = action.qty
   const valueNode = buildOrderTopupNode({ input, action, nodeId: 'W1', sku: 'SKU-X' })
   expect(valueNode.value).toBe(Q)
 })
 
-it('[step-3] transfer tree refs resolve to leaves with provenance + trust; confidence not double-capped', () => {
+it('[step-3] transfer tree drills through intermediates down to provenance leaves; confidence not double-capped', () => {
   const { recommendations } = rebalance(transferFixture())
-  const rec = recommendations[0]
+  const rec = recommendations[0]              // carries a Chunk-1 engine_trace → real drill-down
   const { decision_brief, confidence } = buildDecisionBrief({
     rec, candidates: [],
     destAvgDailyDemand: 20, destNormDoh: 14,
@@ -98,15 +98,28 @@ it('[step-3] transfer tree refs resolve to leaves with provenance + trust; confi
 
   const { root, nodes } = buildPoDecisionTree({ rec: recWithBrief })
 
-  // Every input ref resolves to a node in the map, and each is a provenance-carrying leaf.
+  // Walk every input ref (at any depth): each resolves, internal nodes carry a formula_id and no
+  // provenance, and every path bottoms out at a provenance-carrying leaf (invariant 3).
   expect(root.inputs && root.inputs.length).toBeGreaterThan(0)
-  for (const ref of root.inputs!) {
-    const child = nodes[ref.node_id]
-    expect(child).toBeDefined()
-    expect(child.provenance).toBeDefined()       // bottoms out at a raw input (invariant 3)
-    expect(child.formula_id).toBeUndefined()     // leaves carry no formula
-    expect(child.trust).toBeDefined()
+  let leafCount = 0
+  const walk = (n: typeof root) => {
+    const isLeaf = !!n.provenance && !(n.inputs && n.inputs.length)
+    if (isLeaf) {
+      expect(n.formula_id).toBeUndefined()       // leaves carry no formula
+      expect(n.trust).toBeDefined()
+      leafCount++
+      return
+    }
+    expect(n.formula_id).toBeDefined()           // internal/decision node
+    expect(n.provenance).toBeUndefined()
+    for (const ref of n.inputs ?? []) {
+      const child = nodes[ref.node_id]
+      expect(child).toBeDefined()
+      walk(child)
+    }
   }
+  walk(root)
+  expect(leafCount).toBeGreaterThan(0)
 
   // Decision node reuses the brief confidence verbatim — no re-cap on top of an already-capped value.
   expect(root.trust.confidence).toBe(confidence)

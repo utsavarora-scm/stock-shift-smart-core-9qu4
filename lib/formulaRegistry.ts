@@ -36,6 +36,18 @@ export const FORMULA_REGISTRY: Record<string, FormulaRegistryEntry> = {
     philosophy: 'Stock above norm; negative = shortfall. Both visible here (uncapped) — uncapped surplus is not compensation.',
     assumptions: [],
   },
+  effective_stock: {
+    name: 'Effective Stock',
+    formula_human: 'on_hand + in_transit + scheduled_po_inbound + returns',
+    philosophy: 'The supply a planner can actually count on — on-hand plus confirmed inbound (in-transit transfers + scheduled/in-transit POs) plus the returns adjustment. Open POs are NOT confirmed and are excluded (they feed the buy signal instead).',
+    assumptions: ['scheduled_po_inbound = POs with status ∈ {scheduled, in_transit}', 'open POs excluded — counted once, in open_po_qty'],
+  },
+  source_surplus: {
+    name: 'Source Surplus',
+    formula_human: 'source_effective_stock − source_avg_daily × source_norm_doh',
+    philosophy: 'How much the chosen source can spare without itself dropping below its own norm cover — the ceiling on what a transfer may pull.',
+    assumptions: ['measured on effective stock', 'negative = no surplus (source rejected upstream)'],
+  },
   availability_pct: {
     name: 'Availability %',
     formula_human: 'min(100, stock / norm_units × 100)',

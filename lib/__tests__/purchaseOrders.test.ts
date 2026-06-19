@@ -103,3 +103,65 @@ describe('single-count by construction — one SKU×node, all statuses at once',
     expect(ns.open_po_qty).toBe(200)
   })
 })
+
+/**
+ * Step 0c — auto-expiry. An OPEN PO past its expiry_date (vs the run date) is treated exactly like
+ * cancelled: excluded from open_po_qty + schedule_appointment, but retained in the ledger as 'expired'
+ * for analytics. scheduled/in_transit are never auto-expired; an explicit 'expired' status is accepted.
+ */
+describe('PO expiry — auto-expire OPEN POs past expiry_date (Step 0c)', () => {
+  const ASOF = '2026-06-20'
+
+  // A 1000u open PO would cover the norm (effective 100 + 1000 ≥ 1000) → schedule_appointment, so the
+  // action is a clean witness to whether the PO still counts.
+  it('open PO past expiry → expired; excluded from open_po_qty + schedule_appointment; retained', () => {
+    const planning = normalizeAdvancedInputs(
+      rawWithPos([po({ po_id: 'PAST', status: 'open', qty: '1000', expiry_date: '2026-06-15' })]),
+      undefined, undefined, ASOF,
+    )
+    expect(planning.purchase_orders).toHaveLength(1)                          // retained in the ledger
+    expect(planning.purchase_orders[0].status).toBe('expired')               // auto-expired
+    const eff = buildEffectiveInputs(baseInputs, planning)
+    const { nodeStates } = computeFulfillment(eff, planning, [])
+    const ns = nodeStates.find(n => n.node_id === 'N1' && n.sku === 'SKU-A')!
+    expect(ns.open_po_qty).toBe(0)                                           // expired NOT in open_po_qty
+    expect(ns.recommended_action).not.toBe('schedule_appointment')          // and does not drive it
+  })
+
+  it('future-expiry open PO stays open → still feeds open_po_qty + schedule_appointment', () => {
+    const planning = normalizeAdvancedInputs(
+      rawWithPos([po({ po_id: 'FUT', status: 'open', qty: '1000', expiry_date: '2026-07-31' })]),
+      undefined, undefined, ASOF,
+    )
+    expect(planning.purchase_orders[0].status).toBe('open')
+    const eff = buildEffectiveInputs(baseInputs, planning)
+    const { nodeStates } = computeFulfillment(eff, planning, [])
+    const ns = nodeStates.find(n => n.node_id === 'N1' && n.sku === 'SKU-A')!
+    expect(ns.open_po_qty).toBe(1000)
+    expect(ns.recommended_action).toBe('schedule_appointment')
+  })
+
+  it('a scheduled PO past its expiry_date is NOT auto-expired (stays scheduled)', () => {
+    const planning = normalizeAdvancedInputs(
+      rawWithPos([po({ po_id: 'SCHED', status: 'scheduled', qty: '50', expiry_date: '2026-06-01', appointment_date: '2026-06-02' })]),
+      undefined, undefined, ASOF,
+    )
+    expect(planning.purchase_orders[0].status).toBe('scheduled')
+  })
+
+  it('an explicit expired status is accepted and retained', () => {
+    const planning = normalizeAdvancedInputs(
+      rawWithPos([po({ po_id: 'EXP', status: 'expired', qty: '10' })]),
+      undefined, undefined, ASOF,
+    )
+    expect(planning.purchase_orders[0].status).toBe('expired')
+  })
+
+  it('with no asOf threaded, an open past-expiry PO is left as open (no auto-expiry)', () => {
+    const planning = normalizeAdvancedInputs(
+      rawWithPos([po({ po_id: 'PAST', status: 'open', qty: '50', expiry_date: '2026-06-15' })]),
+    )
+    expect(planning.purchase_orders[0].status).toBe('open')
+    expect(planning.purchase_orders[0].expiry_date).toBe('2026-06-15')       // still captured
+  })
+})

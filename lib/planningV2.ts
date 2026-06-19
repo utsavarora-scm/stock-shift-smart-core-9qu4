@@ -115,17 +115,23 @@ function normalizePoStatus(raw: unknown): PurchaseOrderStatus | undefined {
   if (s === 'in_transit' || s === 'in-transit' || s === 'intransit') return 'in_transit'
   if (s === 'received' || s === 'closed' || s === 'completed') return 'received'
   if (s === 'cancelled' || s === 'canceled') return 'cancelled'
+  if (s === 'expired') return 'expired'
   return undefined
 }
 
 /**
  * Unified PO ledger normalizer (replaces normalizeScheduledPos + normalizeOpenPos).
- * RETAINS every status — including received/cancelled — so the ledger stays complete for analytics;
- * status-based filtering happens at CONSUMPTION (effective-stock fold, open_po_qty, recommendations),
- * never at ingest. appointment_date is optional (open POs may lack one). Blank/unrecognized status
- * rejects the row.
+ * RETAINS every status — including received/cancelled/expired — so the ledger stays complete for
+ * analytics; status-based filtering happens at CONSUMPTION (effective-stock fold, open_po_qty,
+ * recommendations), never at ingest. appointment_date is optional (open POs may lack one).
+ * Blank/unrecognized status rejects the row.
+ *
+ * Auto-expiry (Step 0c): an OPEN PO whose expiry_date is strictly before `asOf` (the run date) is
+ * normalized to 'expired' — it stops being a credible supply signal, exactly like 'cancelled'.
+ * scheduled/in_transit/received are NEVER auto-expired (supply already moving/arrived); an explicit
+ * 'expired' status is accepted and retained.
  */
-function normalizePurchaseOrders(rows: PurchaseOrderRow[] = [], issues: ValidationIssue[], prov?: { uploaded_at?: string; edited_by?: string }): NormalizedPurchaseOrder[] {
+function normalizePurchaseOrders(rows: PurchaseOrderRow[] = [], issues: ValidationIssue[], prov?: { uploaded_at?: string; edited_by?: string }, asOf?: string): NormalizedPurchaseOrder[] {
   return rows.flatMap((row, idx) => {
     const r = idx + 2
     const qty = parseNumber(row.qty)
@@ -134,10 +140,16 @@ function normalizePurchaseOrders(rows: PurchaseOrderRow[] = [], issues: Validati
       issues.push(issue('error', 'purchase_orders.csv', `Row skipped. Missing or invalid required fields: ${missing.concat(qty === undefined ? ['qty'] : []).join(', ')}`, r))
       return []
     }
-    const status = normalizePoStatus(row.status)
+    let status = normalizePoStatus(row.status)
     if (status === undefined) {
-      issues.push(issue('error', 'purchase_orders.csv', `Row skipped. status is required and must be one of open/scheduled/in_transit/received/cancelled (got "${blankToUndefined(row.status) ?? ''}").`, r, 'status'))
+      issues.push(issue('error', 'purchase_orders.csv', `Row skipped. status is required and must be one of open/scheduled/in_transit/received/cancelled/expired (got "${blankToUndefined(row.status) ?? ''}").`, r, 'status'))
       return []
+    }
+    const expiryDate = normalizeDate(row.expiry_date)
+    // Auto-expire only OPEN POs that are strictly past their expiry vs the run date.
+    if (status === 'open' && expiryDate && asOf && expiryDate < asOf) {
+      status = 'expired'
+      issues.push(issue('insight', 'purchase_orders.csv', `PO ${row.po_id} expired (expiry_date ${expiryDate} < run date ${asOf}); excluded from planning, retained for analytics.`, r, 'expiry_date'))
     }
     const expediteEligible = parseBool(row.expedite_eligible) ?? false
     const expediteLeadDays = parseNumber(row.expedite_lead_days)
@@ -157,6 +169,7 @@ function normalizePurchaseOrders(rows: PurchaseOrderRow[] = [], issues: Validati
       vendor_id: blankToUndefined(row.vendor_id),
       raised_date: normalizeDate(row.raised_date),
       appointment_date: normalizeDate(row.appointment_date),
+      expiry_date: expiryDate,
       expedite_eligible: expediteEligible,
       expedite_lead_days: expediteLeadDays,
       expedite_cost_per_unit: expediteCost,
@@ -368,11 +381,13 @@ function normalizeLaneOverrides(rows: LaneOverrideRow[] = [], issues: Validation
   })
 }
 
-export function normalizeAdvancedInputs(raw: AdvancedRawInputs = {}, matchedPlanLineUids: Set<string> = new Set(), manifest?: InputManifest): PlanningInputV2 {
+export function normalizeAdvancedInputs(raw: AdvancedRawInputs = {}, matchedPlanLineUids: Set<string> = new Set(), manifest?: InputManifest, asOf?: string): PlanningInputV2 {
   const validation_issues: ValidationIssue[] = []
   const fp = (name: string) => manifest?.files[name]
+  // Run date for PO auto-expiry — normalized to YYYY-MM-DD so it compares against expiry_date (Step 0c).
+  const runDate = normalizeDate(asOf)
   return {
-    purchase_orders: normalizePurchaseOrders(raw.purchase_orders, validation_issues, fp('purchase_orders.csv')),
+    purchase_orders: normalizePurchaseOrders(raw.purchase_orders, validation_issues, fp('purchase_orders.csv'), runDate),
     in_transit_transfers: normalizeInTransit(raw.in_transit_transfers, validation_issues, matchedPlanLineUids, fp('in_transit_transfers.csv')),
     adjustment_assumptions: normalizeAdjustments(raw.adjustment_assumptions, validation_issues, fp('adjustment_assumptions.csv')),
     sku_economics: normalizeEconomics(raw.sku_economics, validation_issues, fp('sku_economics.csv')),
@@ -504,7 +519,8 @@ export function computeStockBreakdown(inputs: ParsedInputs, planning: PlanningIn
   const horizonEnd = forecastDates.length > 0 ? forecastDates.sort()[forecastDates.length - 1] : undefined
 
   // Confirmed-inbound POs (scheduled / in_transit) count as effective stock; 'open' POs feed
-  // open_po_qty instead (never both) so a PO is counted exactly once.
+  // open_po_qty instead (never both) so a PO is counted exactly once. received/cancelled/EXPIRED match
+  // neither branch → excluded from both (expired is treated exactly like cancelled here — Step 0c).
   planning.purchase_orders.forEach(po => {
     if (po.status === 'open') { at(key(po.node_id, po.sku)).open_po_qty += po.qty; return }
     if (!PO_EFFECTIVE_INBOUND_STATUSES.has(po.status)) return

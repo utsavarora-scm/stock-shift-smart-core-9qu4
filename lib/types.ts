@@ -145,6 +145,8 @@ export interface PurchaseOrderRow {
   vendor_id?: string
   raised_date?: string
   appointment_date?: string
+  /** Date an OPEN PO lapses. An open PO past this (vs the run date) auto-expires (Step 0c). */
+  expiry_date?: string
   expedite_eligible?: string
   expedite_lead_days?: string
   expedite_cost_per_unit?: string
@@ -255,8 +257,12 @@ export interface ValidationIssue {
 
 export type AdjustmentScopeType = 'global' | 'node' | 'sku' | 'category' | 'node_sku' | 'node_category'
 
-/** Canonical PO status after normalization. Blank/unrecognized input is rejected at ingest. */
-export type PurchaseOrderStatus = 'open' | 'scheduled' | 'in_transit' | 'received' | 'cancelled'
+/**
+ * Canonical PO status after normalization. Blank/unrecognized input is rejected at ingest.
+ * 'expired' is an OPEN PO past its expiry_date (or an explicit expired row) — excluded from planning
+ * exactly like 'cancelled', but kept DISTINCT for vendor-reliability analytics (see policy-po-treatment.md).
+ */
+export type PurchaseOrderStatus = 'open' | 'scheduled' | 'in_transit' | 'received' | 'cancelled' | 'expired'
 
 export interface NormalizedPurchaseOrder {
   po_id: string
@@ -267,6 +273,8 @@ export interface NormalizedPurchaseOrder {
   vendor_id?: string
   raised_date?: string
   appointment_date?: string
+  /** Normalized YYYY-MM-DD; drives auto-expiry of OPEN POs at consumption (Step 0c). */
+  expiry_date?: string
   expedite_eligible: boolean
   expedite_lead_days?: number
   expedite_cost_per_unit?: number

@@ -250,6 +250,7 @@ export function computeFulfillment(
   planning.safety_stock.forEach(s => ssDaysMap.set(`${s.node_id}__${s.sku}`, s.safety_stock_days))
   // open_po_qty = OPEN-status POs only (the subtracted buy-signal term). scheduled/in_transit POs are
   // already folded into effective stock by buildEffectiveInputs, so summing them here would double-count.
+  // received/cancelled/expired are excluded (an expired PO no longer suppresses a fresh order — Step 0c).
   const openPoQtyMap = new Map<string, number>()
   planning.purchase_orders
     .filter(p => p.status === 'open')

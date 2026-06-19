@@ -126,16 +126,18 @@ One unified PO ledger (replaces the old scheduled_pos.csv + open_pos.csv split).
 - **scheduled** / **in_transit**: confirmed inbound → counted as effective stock (the "scheduled PO inbound" component).
 - **received** (or closed / completed): already in on-hand → excluded from all recommendations, but retained in the ledger for analytics (lead-time variability, order frequency, MOQ/AOQ).
 - **cancelled**: excluded.
+- **expired**: an open PO that has lapsed → excluded from planning exactly like cancelled, but kept as a distinct status for vendor-reliability analytics. Set explicitly, or auto-derived from expiry_date (see below).
 
 A single SKU×node may hold many POs across statuses at once — that is normal; one status per PO means no double-count.
 
 Required columns when uploaded: po_id, node_id, sku, qty, status.
 
-Optional columns: appointment_date, raised_date, vendor_id, expedite_eligible, expedite_lead_days, expedite_cost_per_unit.
+Optional columns: appointment_date, raised_date, expiry_date, vendor_id, expedite_eligible, expedite_lead_days, expedite_cost_per_unit.
 
 Fallbacks:
 
 - **Status is required.** A blank or unrecognized status REJECTS the row with a validation error (no silent default).
+- **expiry_date** applies to **open** POs only: an open PO whose expiry_date is before the run date auto-expires (status → expired) and stops feeding open_po_qty / Schedule Appointment. scheduled / in_transit / received POs are never auto-expired. Blank expiry_date = no expiry.
 - appointment_date is optional; it is used to time confirmed inbound against a recommendation's arrival date.
 - Blank vendor_id still allows the PO to count, but vendor metadata cannot be linked.
 - Blank expedite_eligible is treated as false. If false, expedite lead days and cost are ignored.

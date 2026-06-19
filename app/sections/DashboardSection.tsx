@@ -183,7 +183,8 @@ export default function DashboardSection({
         forecast: parsed['demand_forecast'] as ForecastRow[],
         leadTimes: parsed['lead_times'] as LeadTimeRow[],
       }
-      const planning = normalizeAdvancedInputs(advancedRaw)
+      // Run date threaded as asOf so OPEN POs past their expiry_date auto-expire (Step 0c).
+      const planning = normalizeAdvancedInputs(advancedRaw, undefined, undefined, new Date().toISOString())
       // Censored-demand / missing-SOH detection runs on the ORIGINAL snapshot, before
       // pipeline supply is folded in (PRD §7.3). Flags feed insights + confidence capping.
       planning.data_quality_flags = detectDataQualityFlags(inputs)

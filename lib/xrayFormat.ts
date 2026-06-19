@@ -30,3 +30,13 @@ export function formatProvenance(n: ValueNode): string {
   if (!p) return 'unmapped'
   return typeof p.row === 'number' && p.row > 0 ? `${p.source_file}:${p.row}` : p.source_file
 }
+
+/**
+ * True when a leaf's value is a filled-in default rather than real uploaded data — completeness
+ * 'defaulted' (source file absent, Chunk 3/4 honesty) or 'unmapped' (no provenance at all). The panel
+ * mutes these rows so a planner can see at a glance which inputs are real vs default. No math.
+ */
+export function isDefaultedInput(n: ValueNode): boolean {
+  const c = n.trust?.completeness
+  return c === 'defaulted' || c === 'unmapped'
+}

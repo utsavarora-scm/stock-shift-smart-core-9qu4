@@ -1,4 +1,4 @@
-import { nodeValue, formatNodeValue, formatProvenance } from '../xrayFormat'
+import { nodeValue, formatNodeValue, formatProvenance, isDefaultedInput } from '../xrayFormat'
 import { buildPoDecisionTree, buildRaisePoTree } from '../poDecisionNode'
 import { planAction, type ActionInput } from '../actionPlanner'
 import { leafNode } from '../valueNode'
@@ -89,6 +89,25 @@ describe('full drill-down resolves (the recursion the panel performs)', () => {
   it('every input ref resolves in the buy-side tree (incl. the S sub-node)', () => {
     const action = planAction(buyInput)
     assertResolvable(buildRaisePoTree({ input: buyInput, action, nodeId: 'LKO', sku: 'SKU-1' }).nodes)
+  })
+})
+
+describe('isDefaultedInput — panel honesty styling (Chunk 5)', () => {
+  const leaf = (completeness: 'real' | 'derived' | 'defaulted' | 'unmapped'): ValueNode =>
+    ({ id: 'x', label: 'L', value: 0, trust: { freshness: 'unknown', completeness, anomaly_flags: [], confidence: 0.9 } })
+
+  it('flags defaulted + unmapped (filled-in / absent), not real or derived', () => {
+    expect(isDefaultedInput(leaf('defaulted'))).toBe(true)
+    expect(isDefaultedInput(leaf('unmapped'))).toBe(true)
+    expect(isDefaultedInput(leaf('real'))).toBe(false)
+    expect(isDefaultedInput(leaf('derived'))).toBe(false)
+  })
+
+  it('a present-source leaf in a real transfer tree is not flagged defaulted', () => {
+    const tree = buildPoDecisionTree({ rec })   // flat path (rec has a brief, no engine_trace)
+    const onHand = tree.nodes['BLR@SKU-1:source_on_hand'] ?? tree.nodes['LKO@SKU-1:dest_on_hand']
+    expect(onHand).toBeDefined()
+    expect(isDefaultedInput(onHand!)).toBe(false)
   })
 })
 

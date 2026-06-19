@@ -19,10 +19,10 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import { ScanSearch, ShieldAlert, AlertTriangle, Send, Loader2, MessageSquare, CornerDownRight } from 'lucide-react'
+import { ScanSearch, ShieldAlert, AlertTriangle, Send, Loader2, MessageSquare, ChevronDown, ChevronRight } from 'lucide-react'
 import { callAIAgent } from '@/lib/aiAgent'
-import { formatNodeValue, formatProvenance } from '@/lib/xrayFormat'
-import type { ValueNode, ValueNodeTrust } from '@/lib/types'
+import { formatNodeValue, formatProvenance, isDefaultedInput } from '@/lib/xrayFormat'
+import type { ValueNode } from '@/lib/types'
 
 export interface XRayTree {
   root: ValueNode
@@ -38,59 +38,94 @@ export function TrustScore({ confidence }: { confidence: number }) {
   return <Badge variant="outline" className={`text-[10px] rounded-sm ${tone}`}>Trust {pct}%</Badge>
 }
 
-/** Passive freshness + completeness chips for a leaf; lists anomaly_flags only if any are present. */
-export function TrustBadge({ trust }: { trust: ValueNodeTrust }) {
+/** A node's input refs resolved + split into internal (formula) children vs raw-input leaf terminals. */
+function partitionChildren(node: ValueNode, nodes: Record<string, ValueNode>): { internal: ValueNode[]; leaves: ValueNode[] } {
+  const internal: ValueNode[] = []
+  const leaves: ValueNode[] = []
+  for (const ref of node.inputs ?? []) {
+    const child = nodes[ref.node_id]
+    if (!child) continue
+    const isLeaf = !!child.provenance && !(child.inputs && child.inputs.length)
+    ;(isLeaf ? leaves : internal).push(child)
+  }
+  return { internal, leaves }
+}
+
+/**
+ * Leaf trust as a TABLE — freshness/completeness are column headers (shown once), one value per row,
+ * instead of repeating "freshness:/completeness:" chips on every leaf. Defaulted/unmapped inputs
+ * (source file absent) are muted so real data vs filled-in defaults reads at a glance; anomaly flags
+ * (incl. default_used) stay visible. All values come from node.value via formatNodeValue — no math.
+ */
+function LeafTable({ leaves }: { leaves: ValueNode[] }) {
+  if (leaves.length === 0) return null
   return (
-    <span className="inline-flex flex-wrap items-center gap-1">
-      <Badge variant="outline" className="text-[9px] rounded-sm text-muted-foreground">freshness: {trust.freshness}</Badge>
-      <Badge variant="outline" className="text-[9px] rounded-sm text-muted-foreground">completeness: {trust.completeness}</Badge>
-      {(trust.anomaly_flags ?? []).map((f, i) => (
-        <Badge key={i} variant="outline" className="text-[9px] rounded-sm bg-orange-50 text-orange-700 border-orange-200">
-          <ShieldAlert className="w-2.5 h-2.5 mr-0.5" />{f.kind}
-        </Badge>
-      ))}
-    </span>
+    <table className="w-full text-[11px] mt-1 mb-1">
+      <thead>
+        <tr className="text-muted-foreground border-b border-border">
+          <th className="text-left font-medium py-1 pr-2">Input</th>
+          <th className="text-right font-medium py-1 px-2">Value</th>
+          <th className="text-left font-medium py-1 px-2">Source</th>
+          <th className="text-left font-medium py-1 px-2">Freshness</th>
+          <th className="text-left font-medium py-1 px-2">Completeness</th>
+          <th className="text-left font-medium py-1 pl-2">Flags</th>
+        </tr>
+      </thead>
+      <tbody>
+        {leaves.map((leaf, i) => {
+          const defaulted = isDefaultedInput(leaf)
+          return (
+            <tr key={`${leaf.id}-${i}`} className={`border-b border-border/40 ${defaulted ? 'text-muted-foreground opacity-70' : ''}`}>
+              <td className="py-1 pr-2 font-medium">{leaf.label}</td>
+              <td className="py-1 px-2 text-right tabular-nums">{formatNodeValue(leaf)}</td>
+              <td className="py-1 px-2 font-mono text-[10px] text-muted-foreground">{formatProvenance(leaf)}</td>
+              <td className="py-1 px-2">{leaf.trust.freshness}</td>
+              <td className="py-1 px-2">{leaf.trust.completeness}</td>
+              <td className="py-1 pl-2">
+                <span className="inline-flex flex-wrap gap-1">
+                  {(leaf.trust.anomaly_flags ?? []).map((f, j) => (
+                    <Badge key={j} variant="outline" className="text-[9px] rounded-sm bg-orange-50 text-orange-700 border-orange-200">
+                      <ShieldAlert className="w-2.5 h-2.5 mr-0.5" />{f.kind}
+                    </Badge>
+                  ))}
+                </span>
+              </td>
+            </tr>
+          )
+        })}
+      </tbody>
+    </table>
   )
 }
 
-/** A raw input terminal: label, value, provenance (file[:row] only when row present), trust. */
-export function LeafRow({ node }: { node: ValueNode }) {
+/** A node's children: internal nodes as collapsible rows, leaf terminals grouped into one LeafTable. */
+function NodeChildren({ node, nodes }: { node: ValueNode; nodes: Record<string, ValueNode> }) {
+  const { internal, leaves } = partitionChildren(node, nodes)
   return (
-    <div className="flex flex-wrap items-baseline justify-between gap-2 py-1">
-      <div className="flex items-baseline gap-2">
+    <>
+      {internal.map(child => <CollapsibleNode key={child.id} node={child} nodes={nodes} />)}
+      <LeafTable leaves={leaves} />
+    </>
+  )
+}
+
+/** Collapsible internal (formula) node — one-line summary (chevron + label + value) that expands on
+ *  demand to its formula + children. Default COLLAPSED so a deep tree opens as a clean summary. */
+function CollapsibleNode({ node, nodes }: { node: ValueNode; nodes: Record<string, ValueNode> }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <div className="border-l border-border/60 ml-2 pl-2">
+      <button onClick={() => setOpen(o => !o)} className="flex items-center gap-1.5 py-1 w-full text-left hover:text-foreground">
+        {open ? <ChevronDown className="w-3 h-3 text-muted-foreground shrink-0" /> : <ChevronRight className="w-3 h-3 text-muted-foreground shrink-0" />}
         <span className="text-xs font-medium">{node.label}</span>
         <span className="text-xs tabular-nums">{formatNodeValue(node)}</span>
-        <span className="text-[10px] text-muted-foreground font-mono">{formatProvenance(node)}</span>
-      </div>
-      <TrustBadge trust={node.trust} />
-    </div>
-  )
-}
-
-/** Recursive drill row — internal nodes show formula + recurse; leaves render LeafRow. */
-function NodeRow({ node, nodes, depth }: { node: ValueNode; nodes: Record<string, ValueNode>; depth: number }) {
-  const isLeaf = !!node.provenance && !(node.inputs && node.inputs.length)
-  return (
-    <div className="border-l border-border/60" style={{ marginLeft: depth ? 10 : 0, paddingLeft: depth ? 8 : 0 }}>
-      {isLeaf ? (
-        <LeafRow node={node} />
-      ) : (
-        <div className="py-1">
-          <div className="flex items-baseline gap-2">
-            <CornerDownRight className="w-3 h-3 text-muted-foreground shrink-0" />
-            <span className="text-xs font-medium">{node.label}</span>
-            <span className="text-xs tabular-nums">{formatNodeValue(node)}</span>
-          </div>
-          {node.formula_human && (
-            <p className="text-[10px] text-muted-foreground font-mono ml-5">{node.formula_human}</p>
-          )}
+      </button>
+      {open && (
+        <div className="ml-2">
+          {node.formula_human && <p className="text-[10px] text-muted-foreground font-mono mb-1 ml-3">{node.formula_human}</p>}
+          <NodeChildren node={node} nodes={nodes} />
         </div>
       )}
-      {node.inputs?.map((ref) => {
-        const child = nodes[ref.node_id]
-        if (!child) return null
-        return <NodeRow key={ref.node_id} node={child} nodes={nodes} depth={depth + 1} />
-      })}
     </div>
   )
 }
@@ -170,15 +205,20 @@ export function XRayPanel({ tree, kind, model }: { tree: XRayTree; kind: 'transf
   const { root } = tree
   const cf = root.counterfactual?.if_no_action
   const alts = root.alternatives ?? []
+  const [bodyOpen, setBodyOpen] = useState(true)   // whole-drawer collapse; root stays a one-line header summary
   return (
     <Card className="border shadow-none rounded-sm bg-muted/20">
       <CardHeader className="pb-2 flex flex-row items-center justify-between">
-        <CardTitle className="text-sm font-semibold flex items-center gap-2">
-          <ScanSearch className="w-4 h-4" />X-Ray: {root.label}
-          <span className="text-base font-semibold tabular-nums">{formatNodeValue(root)}</span>
-        </CardTitle>
+        <button onClick={() => setBodyOpen(o => !o)} className="flex items-center gap-2 text-left hover:text-foreground">
+          {bodyOpen ? <ChevronDown className="w-3.5 h-3.5 text-muted-foreground shrink-0" /> : <ChevronRight className="w-3.5 h-3.5 text-muted-foreground shrink-0" />}
+          <CardTitle className="text-sm font-semibold flex items-center gap-2">
+            <ScanSearch className="w-4 h-4" />X-Ray: {root.label}
+            <span className="text-base font-semibold tabular-nums">{formatNodeValue(root)}</span>
+          </CardTitle>
+        </button>
         <TrustScore confidence={root.trust.confidence} />
       </CardHeader>
+      {bodyOpen && (
       <CardContent className="space-y-3 text-xs">
         {root.formula_human && (
           <div>
@@ -189,11 +229,7 @@ export function XRayPanel({ tree, kind, model }: { tree: XRayTree; kind: 'transf
 
         <div>
           <p className="text-[10px] uppercase tracking-wide text-muted-foreground mb-1">Inputs (drill to source)</p>
-          {root.inputs?.map((ref) => {
-            const child = tree.nodes[ref.node_id]
-            if (!child) return null
-            return <NodeRow key={ref.node_id} node={child} nodes={tree.nodes} depth={0} />
-          })}
+          <NodeChildren node={root} nodes={tree.nodes} />
         </div>
 
         <p className="text-[10px] text-muted-foreground flex items-center gap-1">
@@ -236,6 +272,7 @@ export function XRayPanel({ tree, kind, model }: { tree: XRayTree; kind: 'transf
 
         <XRayChat tree={tree} model={model} />
       </CardContent>
+      )}
     </Card>
   )
 }

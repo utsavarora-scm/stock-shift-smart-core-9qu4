@@ -69,6 +69,8 @@ const RecommendationSchema = new mongoose.Schema({
   confidence: { type: Number, default: 0 },
   // X-Ray engine trace (Chunk 1): exact intermediates for the value-preserving transfer drill-down.
   engine_trace: { type: mongoose.Schema.Types.Mixed, default: null },
+  // X-Ray Step 3 (5B): persisted demand anomaly_flags (censored-demand + forecast outlier) for the marker.
+  anomaly_flags: { type: [mongoose.Schema.Types.Mixed], default: [] },
   // Dormant autonomy seeds (PRD §7.8) — stored, not yet acted on.
   reversibility: { type: String, default: '' },
   value: { type: Number, default: 0 },

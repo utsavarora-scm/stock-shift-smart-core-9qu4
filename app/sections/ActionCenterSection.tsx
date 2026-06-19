@@ -317,7 +317,7 @@ export default function ActionCenterSection({ run, nodeStates, recommendations, 
                       {rec?.decision_brief ? <BriefView brief={rec.decision_brief} /> : <p className="text-xs text-muted-foreground">No transfer DecisionBrief (action is PO/appointment-side).</p>}
                       {a.action === 'raise_po' && (
                         <XRayPanel
-                          tree={buildRaisePoTree({ input, action: a, nodeId: n.node_id, sku: n.sku, effective: n.effective_stock_breakdown, sourcesPresent: n.sources_present })}
+                          tree={buildRaisePoTree({ input, action: a, nodeId: n.node_id, sku: n.sku, effective: n.effective_stock_breakdown, sourcesPresent: n.sources_present, destAnomalyFlags: n.anomaly_flags })}
                           kind="buy"
                           audit={{
                             run_id: run?._id || '',
@@ -330,7 +330,7 @@ export default function ActionCenterSection({ run, nodeStates, recommendations, 
                         />
                       )}
                       {a.action === 'transfer' && rec?.decision_brief && (
-                        <XRayPanel tree={buildPoDecisionTree({ rec })} kind="transfer" />
+                        <XRayPanel tree={buildPoDecisionTree({ rec, destAnomalyFlags: rec.anomaly_flags })} kind="transfer" />
                       )}
                     </td></tr>}
                   </React.Fragment>

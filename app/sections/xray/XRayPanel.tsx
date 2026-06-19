@@ -19,7 +19,7 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import { ScanSearch, ShieldAlert, AlertTriangle, Send, Loader2, MessageSquare, ChevronDown, ChevronRight, Check, X, RotateCcw } from 'lucide-react'
+import { ScanSearch, ShieldAlert, Send, Loader2, MessageSquare, ChevronDown, ChevronRight, Check, X, RotateCcw } from 'lucide-react'
 import { callAIAgent } from '@/lib/aiAgent'
 import { formatNodeValue, formatProvenance, isDefaultedInput } from '@/lib/xrayFormat'
 import { buildDispositionRecord } from '@/lib/overrideCapture'
@@ -409,10 +409,6 @@ export function XRayPanel({ tree, kind, model, audit }: { tree: XRayTree; kind: 
           <p className="text-[10px] uppercase tracking-wide text-muted-foreground mb-1">Inputs (drill to source)</p>
           <NodeChildren node={root} nodes={tree.nodes} />
         </div>
-
-        <p className="text-[10px] text-muted-foreground flex items-center gap-1">
-          <AlertTriangle className="w-3 h-3" />Anomaly checks (fat-finger / censored demand) arrive in 5B — not yet evaluated.
-        </p>
 
         {audit && (
           <TwoWayAudit audit={audit} unit={root.unit} corrections={corrections} recomputed={recomputed} onReset={() => setDraft({})} />

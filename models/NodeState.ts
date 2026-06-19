@@ -24,6 +24,8 @@ const NodeStateSchema = new mongoose.Schema({
   effective_stock_breakdown: { type: mongoose.Schema.Types.Mixed, default: null },
   // X-Ray Chunk 4: optional-source presence so absent inbound components read 'defaulted', not 'real'.
   sources_present: { type: mongoose.Schema.Types.Mixed, default: null },
+  // X-Ray Step 3 (5B): persisted demand anomaly_flags (censored-demand + forecast outlier) for the marker.
+  anomaly_flags: { type: [mongoose.Schema.Types.Mixed], default: [] },
   norm_doh: { type: Number, default: 0 },
   avg_daily_demand: { type: Number, default: 0 },
   projected_doh: { type: Number, default: 0 },

@@ -1,6 +1,7 @@
 import type { AnomalyFlag, DataQualityFlagType, InputProvenance, ValueNode } from './types'
-import { anomalyScan, capConfidenceByFlags, completenessOf, freshnessOf, leafNode } from './valueNode'
-import { type ForecastOutlierContext, detectForecastOutlier } from './forecastAnomalies'
+import { capConfidenceByFlags, completenessOf, freshnessOf, leafNode } from './valueNode'
+import { type ForecastOutlierContext } from './forecastAnomalies'
+import { demandAnomalyFlags } from './anomalySummary'
 
 /**
  * Single base confidence for every `real` raw-input leaf. With freshness = 'unknown' (no run-over-run
@@ -24,6 +25,8 @@ function buildTrust(prov: InputProvenance | undefined, flags: AnomalyFlag[], raw
  * nodeId + sku needed to run the outlier detector.
  * dqFlag: from detectDataQualityFlags() for this (node,sku).
  * outlierCtx: from buildForecastOutlierContext() — if provided, the fat-finger signal fires.
+ * overrideFlags: persisted anomaly_flags (Step 3) — when supplied, used verbatim instead of recomputing
+ *   (the run already stamped them; this is the reload path, where outlierCtx is unavailable).
  */
 export function buildForecastLeaf(
   nodeId: string,
@@ -32,12 +35,9 @@ export function buildForecastLeaf(
   avgDailyDemand: number,
   dqFlag?: DataQualityFlagType,
   outlierCtx?: ForecastOutlierContext,
+  overrideFlags?: AnomalyFlag[],
 ): ValueNode {
-  const flags: AnomalyFlag[] = [...anomalyScan(dqFlag, dqFlag)]
-  if (outlierCtx) {
-    const outlierFlag = detectForecastOutlier(nodeId, sku, avgDailyDemand, outlierCtx)
-    if (outlierFlag) flags.push(outlierFlag)
-  }
+  const flags: AnomalyFlag[] = overrideFlags ?? demandAnomalyFlags(nodeId, sku, avgDailyDemand, dqFlag, outlierCtx)
   return leafNode({
     id: `${nodeId}@${sku}:avg_daily_demand`,
     label: 'Avg Daily Demand',

@@ -127,6 +127,9 @@ export interface PoDecisionNodeContext {
   destDataQualityFlag?: DataQualityFlagType
   /** Forecast-outlier context — if provided, the fat-finger signal fires on the demand leaf. */
   destOutlierCtx?: ForecastOutlierContext
+  /** Persisted demand anomaly_flags (Step 3) — used verbatim on the demand leaf at reload time
+   *  (when destOutlierCtx is unavailable); equals what the live detectors would produce. */
+  destAnomalyFlags?: AnomalyFlag[]
 }
 
 /**
@@ -160,7 +163,7 @@ function buildRealTransferTree(ctx: PoDecisionNodeContext): PoDecisionTree {
     ...buildForecastLeaf(
       rec.dest_node, rec.sku,
       ctx.prov?.destDemand ?? { source_file: 'forecast.csv' },
-      t.dest_avg_daily, ctx.destDataQualityFlag, ctx.destOutlierCtx,
+      t.dest_avg_daily, ctx.destDataQualityFlag, ctx.destOutlierCtx, ctx.destAnomalyFlags,
     ),
     label: 'Destination Avg Daily Demand',   // id stays `${dest}@${sku}:avg_daily_demand`
   }
@@ -308,6 +311,7 @@ function buildFlatTransferTree(ctx: PoDecisionNodeContext): PoDecisionTree {
       snap?.avg_daily_demand ?? 0,
       ctx.destDataQualityFlag,
       ctx.destOutlierCtx,
+      ctx.destAnomalyFlags,
     ),
     `${entity}:avg_daily_demand`,
   )
@@ -402,6 +406,8 @@ export interface RaisePoNodeContext {
   }
   destDataQualityFlag?: DataQualityFlagType
   destOutlierCtx?: ForecastOutlierContext
+  /** Persisted demand anomaly_flags (Step 3) for the buy-side (node,sku) demand leaf — used verbatim. */
+  destAnomalyFlags?: AnomalyFlag[]
 }
 
 /**
@@ -437,6 +443,7 @@ export function buildRaisePoTree(ctx: RaisePoNodeContext): PoDecisionTree {
       input.avgDailyDemand,
       ctx.destDataQualityFlag,
       ctx.destOutlierCtx,
+      ctx.destAnomalyFlags,
     ),
     `${entity}:avg_daily_demand`,
   )

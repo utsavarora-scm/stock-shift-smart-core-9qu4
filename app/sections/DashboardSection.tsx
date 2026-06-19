@@ -8,6 +8,7 @@ import { Progress } from '@/components/ui/progress'
 import { Loader2, Upload, FileText, CheckCircle2, AlertTriangle, X, BarChart3, Clock, Inbox, AlertCircle, Download, SlidersHorizontal, BookOpen, Sparkles } from 'lucide-react'
 import { parseCsv, rebalance } from '@/lib/rebalancer'
 import { buildEffectiveInputs, buildReconciliationReport, computeStockBreakdown, detectDataQualityFlags, enrichV2Result, normalizeAdvancedInputs, summarizeV2, type ReconciliationReport } from '@/lib/planningV2'
+import { stampDemandAnomalies } from '@/lib/anomalySummary'
 import { triageDataQualityFlag, type DataQualityTriage, type DataQualityFlagContext } from '@/lib/agenticHelpers'
 import { computeFulfillment, computeSalesFulfillment } from '@/lib/fulfillment'
 import { computeForecastAccuracy } from '@/lib/forecastAccuracy'
@@ -231,6 +232,10 @@ export default function DashboardSection({
       const { recommendations: top50, exceptions: localExceptions } = rebalance(effectiveInputs, { stockBreakdown, sourcesPresent })
       // Fulfillment simulation + NodeState snapshot on post-pipeline effective stock (PRD §4.5).
       const { fulfillment, nodeStates } = computeFulfillment(effectiveInputs, planning, top50, stockBreakdown, sourcesPresent)
+      // X-Ray Step 3: stamp demand anomaly flags (censored-demand + forecast outlier) onto recs +
+      // nodeStates once — from the run's data-quality flags + outlier context — so the trust marker
+      // survives reload and reads on the main rows, not only inside the panel.
+      stampDemandAnomalies(top50, nodeStates, inputs, planning)
       // Post-hoc outcomes from realized demand (PRD §7.2/§8.1) — only when actuals.csv was uploaded.
       const hasActuals = planning.actuals.length > 0
       // Sales fulfillment uses the ORIGINAL on-hand snapshot (pre-pipeline) vs realized demand.

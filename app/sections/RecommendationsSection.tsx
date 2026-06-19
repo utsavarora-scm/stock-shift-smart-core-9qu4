@@ -731,7 +731,7 @@ export default function RecommendationsSection({ recommendations, exceptions, ru
                               )}
                               {(rec as any).decision_brief && (
                                 <XRayPanel
-                                  tree={buildPoDecisionTree({ rec: rec as any })}
+                                  tree={buildPoDecisionTree({ rec: rec as any, destAnomalyFlags: (rec as any).anomaly_flags })}
                                   kind="transfer"
                                   model={model}
                                   audit={{

@@ -588,6 +588,9 @@ export interface Recommendation {
   confidence?: number
   // X-Ray engine trace (Chunk 1): the EXACT intermediates rebalance() used, for a value-preserving drill-down.
   engine_trace?: EngineTrace
+  // X-Ray Step 3 (5B): demand-leaf anomaly flags (censored-demand + forecast outlier) for the DEST
+  // (node,sku), computed once at generation and persisted so the marker survives reload.
+  anomaly_flags?: AnomalyFlag[]
   // Dormant autonomy seeds (PRD §7.8) — populated, not yet acted on.
   reversibility?: 'reversible' | 'partially_reversible' | 'irreversible'
   value?: number
@@ -657,6 +660,9 @@ export interface NodeStateRow {
   effective_stock_breakdown?: EffectiveStockTrace
   // X-Ray Chunk 4: optional-source presence for honest buy-side effective-stock component leaves.
   sources_present?: SourcePresence
+  // X-Ray Step 3 (5B): demand-leaf anomaly flags (censored-demand + forecast outlier) for this
+  // (node,sku), computed once at generation and persisted so the marker survives reload.
+  anomaly_flags?: AnomalyFlag[]
   norm_doh: number
   avg_daily_demand: number
   projected_doh: number

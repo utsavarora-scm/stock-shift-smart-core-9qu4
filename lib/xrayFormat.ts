@@ -8,7 +8,7 @@
  * engine number (rec.transfer_qty / action.qty). No React here so the guardrail is testable in isolation.
  */
 
-import type { ValueNode } from './types'
+import type { AnomalyFlag, ValueNode } from './types'
 
 /** The value the UI must render — passed through verbatim, never recomputed. */
 export function nodeValue(n: ValueNode): number | string {
@@ -39,4 +39,22 @@ export function formatProvenance(n: ValueNode): string {
 export function isDefaultedInput(n: ValueNode): boolean {
   const c = n.trust?.completeness
   return c === 'defaulted' || c === 'unmapped'
+}
+
+/**
+ * Step 4 — the always-on distrust predicate (§8.1). A number earns a trust marker only when an input
+ * is anomalous enough to distrust: severity 'warn' or 'block'. 'info' (e.g. default_used) is honest
+ * provenance, NOT a distrust signal, so it never raises the marker. Pure (no React) so it is testable
+ * in isolation and reused by the marker component on the main rows AND the panel.
+ */
+export function hasTrustWarning(flags?: AnomalyFlag[]): boolean {
+  return !!flags?.some(f => f.severity === 'warn' || f.severity === 'block')
+}
+
+/** The marker tone for a set of flags: 'block' dominates 'warn'; 'info'-only or empty → null (no marker). */
+export function markerKind(flags?: AnomalyFlag[]): 'block' | 'warn' | null {
+  if (!flags || flags.length === 0) return null
+  if (flags.some(f => f.severity === 'block')) return 'block'
+  if (flags.some(f => f.severity === 'warn')) return 'warn'
+  return null
 }

@@ -20,6 +20,7 @@ import { REVIEW_FREQUENCY_OPTIONS, DEFAULT_REVIEW_FREQ_DAYS } from '@/lib/metric
 import { buildRaisePoTree, buildPoDecisionTree } from '@/lib/poDecisionNode'
 import { recomputeRaisePo } from '@/lib/recompute'
 import { XRayPanel } from './xray/XRayPanel'
+import { TrustMarker } from './xray/TrustMarker'
 import type { ActionType, NodePosition } from '@/lib/types'
 import { type GlobalFilters, matchesFilters, fmtCurrency, fmtNum, fmtPct, confidenceClass, BriefView, isLegacyRun, LegacyRunBanner } from './commandCenter'
 
@@ -296,6 +297,7 @@ export default function ActionCenterSection({ run, nodeStates, recommendations, 
                       <td className={`py-2 px-2 text-right tabular-nums ${n.national_sufficient ? 'text-emerald-600' : 'text-muted-foreground'}`}>{fmtNum(n.national_cover_days)}d</td>
                       <td className="py-2 px-2">
                         <span className="inline-flex items-center gap-1.5">
+                          <TrustMarker flags={n.anomaly_flags} />
                           <ActionCell a={a} />
                           {xrayable && (
                             <button

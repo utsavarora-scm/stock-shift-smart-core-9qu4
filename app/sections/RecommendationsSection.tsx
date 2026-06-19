@@ -17,6 +17,7 @@ import { explainSensitivity, type SensitivityExplanation } from '@/lib/agenticHe
 import { buildPoDecisionTree } from '@/lib/poDecisionNode'
 import { recomputeTransferWedge } from '@/lib/recompute'
 import { XRayPanel } from './xray/XRayPanel'
+import { TrustMarker } from './xray/TrustMarker'
 import type { RecommendationCandidate } from '@/lib/types'
 
 interface Recommendation {
@@ -582,6 +583,7 @@ export default function RecommendationsSection({ recommendations, exceptions, ru
                         </TableCell>
                         <TableCell className="text-right font-semibold">
                           <span className="inline-flex items-center justify-end gap-1">
+                            <TrustMarker flags={(rec as any).anomaly_flags} />
                             {rec.transfer_qty}
                             {(rec as any).decision_brief && (
                               <button

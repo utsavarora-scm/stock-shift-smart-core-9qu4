@@ -27,6 +27,8 @@ import type { ValueNode } from '@/lib/types'
 export interface XRayTree {
   root: ValueNode
   nodes: Record<string, ValueNode>
+  /** Set by the legacy fallback builders — the panel shows a "regenerate" hint when true. */
+  degraded?: boolean
 }
 
 /** node.confidence as a passive 0–100% trust score, colored by band. */
@@ -220,6 +222,11 @@ export function XRayPanel({ tree, kind, model }: { tree: XRayTree; kind: 'transf
       </CardHeader>
       {bodyOpen && (
       <CardContent className="space-y-3 text-xs">
+        {tree.degraded && (
+          <p className="text-[10px] text-muted-foreground italic">
+            This run predates the full breakdown — regenerate to see the complete drill-down.
+          </p>
+        )}
         {root.formula_human && (
           <div>
             <p className="text-[10px] uppercase tracking-wide text-muted-foreground mb-0.5">Formula</p>

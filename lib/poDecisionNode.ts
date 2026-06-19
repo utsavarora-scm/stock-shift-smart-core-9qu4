@@ -32,6 +32,13 @@ import type { ForecastOutlierContext } from './forecastAnomalies'
 export interface PoDecisionTree {
   root: ValueNode
   nodes: Record<string, ValueNode>
+  /**
+   * True when the tree was built from a legacy fallback rather than the full trace-backed chain —
+   * a transfer rec persisted before the Chunk-1 engine_trace (flat 4-leaf tree), or a buy-side input
+   * with no persisted effective-stock breakdown (single effective leaf). Still value-preserving at the
+   * root; the panel surfaces a "regenerate for the full drill-down" hint. False on real trees.
+   */
+  degraded?: boolean
 }
 
 /** Re-id a leaf so the tree's node ids are unique + spec-shaped (`${entity}:${role}`). */
@@ -266,7 +273,7 @@ function buildRealTransferTree(ctx: PoDecisionNodeContext): PoDecisionTree {
     root, minTransfer, shortfall, projectedDoh, destEff, ...destEffLeaves, destDemand, destNorm, destLeadTime,
     sourceSurplus, sourceEff, ...sourceEffLeaves, sourceDemand, sourceNorm,
   ].forEach(n => { nodes[n.id] = n })
-  return { root, nodes }
+  return { root, nodes, degraded: false }   // trace-backed: full intermediate chain
 }
 
 /**
@@ -365,7 +372,7 @@ function buildFlatTransferTree(ctx: PoDecisionNodeContext): PoDecisionTree {
 
   const nodes: Record<string, ValueNode> = { [root.id]: root }
   leaves.forEach(l => { nodes[l.id] = l })
-  return { root, nodes }
+  return { root, nodes, degraded: true }   // flat fallback: trace-less legacy rec, no intermediate chain
 }
 
 /** Transfer decision node (root); value === rec.transfer_qty. */
@@ -522,7 +529,9 @@ export function buildRaisePoTree(ctx: RaisePoNodeContext): PoDecisionTree {
   const nodes: Record<string, ValueNode> = {}
   ;[root, sNode, normUnitsNode, normDays, reviewPeriod, demand, effNode, ...effLeaves, openPoQty]
     .forEach(n => { nodes[n.id] = n })
-  return { root, nodes }
+  // Degraded when there is no persisted 4-leaf breakdown → the effective node is a single value-preserving
+  // leaf rather than the full on_hand/in_transit/scheduled/returns decomposition.
+  return { root, nodes, degraded: !ctx.effective }
 }
 
 /** Buy-side raise_po decision node (root); value === action.qty. */

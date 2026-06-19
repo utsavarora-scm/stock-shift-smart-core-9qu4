@@ -20,6 +20,7 @@ import type {
   PlanningInputV2,
   Recommendation,
   SalesFulfillmentResult,
+  SourcePresence,
   StockBreakdown,
 } from './types'
 import {
@@ -207,6 +208,7 @@ export function computeFulfillment(
   planning: PlanningInputV2,
   recommendations: Recommendation[] = [],
   breakdown?: Map<string, StockBreakdown>,
+  sourcesPresent?: SourcePresence,
 ): { fulfillment: FulfillmentResult; nodeStates: NodeStateRow[] } {
   const { meta, derived } = buildNodeMeta(inputs)
   const dimsFor = buildSkuDimensionLookup(planning)
@@ -350,6 +352,7 @@ export function computeFulfillment(
       bu: dims.bu, vertical: dims.vertical, category: dims.category, seller_type: dims.seller_type, seller_id: dims.seller_id,
       current_stock: Math.round(stock * 100) / 100,
       effective_stock_breakdown: toEffectiveTrace(breakdown?.get(k)),
+      sources_present: sourcesPresent,
       norm_doh: normDoh,
       avg_daily_demand: Math.round(avgDaily * 100) / 100,
       projected_doh: Number.isFinite(projDoh) ? Math.round(projDoh * 100) / 100 : 999,

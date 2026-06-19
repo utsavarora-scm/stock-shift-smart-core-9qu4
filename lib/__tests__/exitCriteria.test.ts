@@ -9,7 +9,7 @@
 import { rebalance } from '../rebalancer'
 import { buildDecisionBrief } from '../decisionBrief'
 import { planAction, type ActionInput } from '../actionPlanner'
-import { buildPoDecisionNode, buildPoDecisionTree, buildOrderTopupNode } from '../poDecisionNode'
+import { buildPoDecisionNode, buildPoDecisionTree, buildRaisePoNode } from '../poDecisionNode'
 import type { ParsedInputs } from '../types'
 
 // Minimal fixture: A is short (stock 10, norm 14, daily 20); B holds surplus (stock 500,
@@ -81,7 +81,7 @@ it('[step-3 exit] persisted PO ValueNode value === action_qty from actionPlanner
   expect(action.action).toBe('raise_po')
 
   const Q = action.qty
-  const valueNode = buildOrderTopupNode({ input, action, nodeId: 'W1', sku: 'SKU-X' })
+  const valueNode = buildRaisePoNode({ input, action, nodeId: 'W1', sku: 'SKU-X' })
   expect(valueNode.value).toBe(Q)
 })
 

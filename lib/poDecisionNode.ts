@@ -25,7 +25,7 @@ import {
   buildRawLeaf, buildReviewPeriodLeaf,
 } from './planningLeaves'
 import type { ActionInput, ActionResult } from './actionPlanner'
-import { orderUpToLevel } from './metrics'
+import { normUnits, orderUpToLevel } from './metrics'
 import type { ForecastOutlierContext } from './forecastAnomalies'
 
 /** Root decision node + the flat id→node map (root + every descendant) for traversal/Compare. */
@@ -84,16 +84,17 @@ const EFFECTIVE_LEAF_SPEC: { role: keyof SourcePresence | 'on_hand'; label: stri
  * Shared by the transfer tree (Chunk 2) and the raise-PO tree (Chunk 4).
  */
 export function buildEffectiveStockNode(
-  entity: string, side: 'Destination' | 'Source', eff: EffectiveStockTrace, present?: SourcePresence,
+  entity: string, side: 'Destination' | 'Source' | '', eff: EffectiveStockTrace, present?: SourcePresence,
 ): { node: ValueNode; leaves: ValueNode[] } {
+  const pfx = side ? `${side} ` : ''   // buy-side has no Destination/Source distinction → no prefix
   const leaves = EFFECTIVE_LEAF_SPEC.map(spec => {
     // Honest completeness: an optional component is 'defaulted' (0 by absence) when its file is absent.
     const isDefault = spec.optional && present !== undefined && !present[spec.role as keyof SourcePresence]
-    return buildRawLeaf(`${entity}:${spec.role}`, `${side} ${spec.label}`, { source_file: spec.file }, eff[spec.role], 'units', isDefault)
+    return buildRawLeaf(`${entity}:${spec.role}`, `${pfx}${spec.label}`, { source_file: spec.file }, eff[spec.role], 'units', isDefault)
   })
   const effNode = node({
     id: `${entity}:effective_stock`,
-    label: `${side} Effective Stock`,
+    label: `${pfx}Effective Stock`,
     value: eff.effective_stock,
     unit: 'units',
     formula_id: 'effective_stock',
@@ -372,34 +373,55 @@ export function buildPoDecisionNode(ctx: PoDecisionNodeContext): ValueNode {
   return buildPoDecisionTree(ctx).root
 }
 
-// ── B. Buy-side (order_topup) decision node ─────────────────────────────────────
+// ── B. Buy-side (raise_po) decision node ─────────────────────────────────────
 
-export interface OrderTopupNodeContext {
+export interface RaisePoNodeContext {
   input: ActionInput
   action: ActionResult
   /** Entity for stable ids + the demand leaf; defaults are generic placeholders. */
   nodeId?: string
   sku?: string
+  /** Persisted 4-leaf effective-stock decomposition (NodeState.effective_stock_breakdown). Its
+   *  effective_stock MUST equal input.effectiveStock (the value planAction used). Absent on legacy
+   *  NodeStates → falls back to a single effective leaf so value-preservation still holds. */
+  effective?: EffectiveStockTrace
+  /** Which optional effective-stock source files were present (NodeState.sources_present); honest leaves. */
+  sourcesPresent?: SourcePresence
   prov?: {
     onHand?: InputProvenance
     onOrder?: InputProvenance
     demand?: InputProvenance
+    normDays?: InputProvenance
   }
   destDataQualityFlag?: DataQualityFlagType
   destOutlierCtx?: ForecastOutlierContext
 }
 
-/** Full buy-side tree: root (value === action.qty) → top_up_qty over S, effective stock, open PO. */
-export function buildOrderTopupTree(ctx: OrderTopupNodeContext): PoDecisionTree {
+/**
+ * Full buy-side Raise-PO tree (X-Ray Chunk 4) — value === action.qty, drilling the real chain:
+ *
+ *   raise_po_qty = max(0, order_up_to_level − effective_stock − open_po_qty)
+ *    ├─ order_up_to_level = min((norm_days + review_freq_days) × avg_daily, 2 × norm_units)
+ *    │   ├─ Norm Days          (holding_norms.csv)
+ *    │   ├─ Review Period      (config)
+ *    │   ├─ Avg Daily Demand   (forecast.csv)
+ *    │   └─ norm_units = norm_doh × avg_daily   (derived → Norm Days + Avg Daily Demand)
+ *    ├─ Effective Stock        (4 leaves: on_hand + in_transit + scheduled_po_inbound + returns)
+ *    └─ open_po_qty            (open-status PO from the unified ledger; subtracted ONCE)
+ *
+ * order_up_to_level / norm_units recompute via the SAME metrics calls planAction used, so they cannot
+ * drift; the effective node's leaves sum to input.effectiveStock by construction.
+ */
+export function buildRaisePoTree(ctx: RaisePoNodeContext): PoDecisionTree {
   const { input, action } = ctx
   if (action.action !== 'raise_po') {
-    throw new Error(`buildOrderTopupTree expects a raise_po action, got "${action.action}"`)
+    throw new Error(`buildRaisePoTree expects a raise_po action, got "${action.action}"`)
   }
   const nodeId = ctx.nodeId ?? 'node'
   const sku = ctx.sku ?? 'sku'
   const entity = `${nodeId}@${sku}`
 
-  // ── Leaves for the order-up-to (S) sub-node ──
+  // ── Leaves for the order-up-to sub-tree ──
   const reviewPeriod = reId(buildReviewPeriodLeaf(input.reviewFreqDays), `${entity}:review_freq_days`)
   const demand = reId(
     buildForecastLeaf(
@@ -411,6 +433,21 @@ export function buildOrderTopupTree(ctx: OrderTopupNodeContext): PoDecisionTree 
     ),
     `${entity}:avg_daily_demand`,
   )
+  const normDays = buildRawLeaf(`${entity}:norm_doh`, 'Norm Days', ctx.prov?.normDays ?? { source_file: 'holding_norms.csv' }, input.normDoh, 'days')
+
+  // norm_units = norm_doh × avg_daily — derived (same metrics call), referenced by order_up_to_level's cap.
+  const normUnitsNode = node({
+    id: `${entity}:norm_units`,
+    label: 'Norm Units',
+    value: normUnits(input.normDoh, input.avgDailyDemand),
+    unit: 'units',
+    formula_id: 'norm_units',
+    inputs: [
+      { role: 'norm_doh', node_id: normDays.id },
+      { role: 'avg_daily', node_id: demand.id },
+    ],
+    trust: subtreeTrust([normDays, demand]),
+  })
 
   // S — recomputed via the SAME orderUpToLevel call planAction used, so it cannot drift.
   const sNode = node({
@@ -420,37 +457,49 @@ export function buildOrderTopupTree(ctx: OrderTopupNodeContext): PoDecisionTree 
     unit: 'units',
     formula_id: 'order_up_to_level',
     inputs: [
+      { role: 'norm_days', node_id: normDays.id },
       { role: 'review_freq_days', node_id: reviewPeriod.id },
-      { role: 'avg_daily_demand', node_id: demand.id },
+      { role: 'avg_daily', node_id: demand.id },
+      { role: 'norm_units', node_id: normUnitsNode.id },
     ],
-    trust: {
-      freshness: 'unknown',
-      completeness: 'derived',
-      anomaly_flags: aggregateAnomalyFlags([reviewPeriod, demand]),
-      confidence: minChildConfidence([reviewPeriod, demand]),
-    },
+    trust: subtreeTrust([normDays, reviewPeriod, demand]),
   })
 
-  // ── Leaves feeding top_up_qty directly ──
-  const effectiveStock = reId(
-    buildOnHandLeaf(ctx.prov?.onHand ?? { source_file: 'inventory.csv' }, input.effectiveStock),
-    `${entity}:effective_stock`,
-  )
+  // ── Effective stock: 4-leaf decomposition (sums to input.effectiveStock) when persisted; else a
+  //    single value-preserving leaf for legacy NodeStates without a breakdown. ──
+  let effNode: ValueNode
+  let effLeaves: ValueNode[]
+  if (ctx.effective) {
+    const built = buildEffectiveStockNode(entity, '', ctx.effective, ctx.sourcesPresent)
+    effNode = built.node
+    effLeaves = built.leaves
+  } else {
+    const single = reId(
+      buildOnHandLeaf(ctx.prov?.onHand ?? { source_file: 'inventory.csv' }, input.effectiveStock),
+      `${entity}:effective_stock`,
+    )
+    effNode = single
+    effLeaves = [single]
+  }
+
+  // open_po_qty — open-status POs from the unified ledger; subtracted ONCE (confirmed inbound already
+  // sits inside effective_stock, so a PO is never double-counted).
   const openPoQty = reId(
     buildOnOrderLeaf(ctx.prov?.onOrder ?? { source_file: 'purchase_orders.csv' }, input.openPoQty),
     `${entity}:open_po_qty`,
   )
 
-  const children = [sNode, effectiveStock, openPoQty]
+  const orderUpToLeaves = [normDays, reviewPeriod, demand]
+  const allLeaves = [...orderUpToLeaves, ...effLeaves, openPoQty]
   const inputs: ValueNodeRef[] = [
     { role: 'order_up_to_level', node_id: sNode.id },
-    { role: 'effective_stock', node_id: effectiveStock.id },
+    { role: 'effective_stock', node_id: effNode.id },
     { role: 'open_po_qty', node_id: openPoQty.id },
   ]
 
   // Buy-side has no DecisionBrief, so confidence is leaf-derived (worst-leaf), not re-capped.
   const root = node({
-    id: `${entity}:order_topup`,
+    id: `${entity}:raise_po`,
     label: 'Raise PO Qty',
     value: action.qty, // engine output (planAction), passed through — never recomputed
     unit: 'units',
@@ -465,17 +514,18 @@ export function buildOrderTopupTree(ctx: OrderTopupNodeContext): PoDecisionTree 
     trust: {
       freshness: 'unknown',
       completeness: 'derived',
-      anomaly_flags: aggregateAnomalyFlags([reviewPeriod, demand, effectiveStock, openPoQty]),
-      confidence: minChildConfidence(children),
+      anomaly_flags: aggregateAnomalyFlags(allLeaves),
+      confidence: minChildConfidence(allLeaves),
     },
   })
 
   const nodes: Record<string, ValueNode> = {}
-  ;[root, sNode, reviewPeriod, demand, effectiveStock, openPoQty].forEach(n => { nodes[n.id] = n })
+  ;[root, sNode, normUnitsNode, normDays, reviewPeriod, demand, effNode, ...effLeaves, openPoQty]
+    .forEach(n => { nodes[n.id] = n })
   return { root, nodes }
 }
 
-/** Buy-side order_topup decision node (root); value === action.qty. */
-export function buildOrderTopupNode(ctx: OrderTopupNodeContext): ValueNode {
-  return buildOrderTopupTree(ctx).root
+/** Buy-side raise_po decision node (root); value === action.qty. */
+export function buildRaisePoNode(ctx: RaisePoNodeContext): ValueNode {
+  return buildRaisePoTree(ctx).root
 }

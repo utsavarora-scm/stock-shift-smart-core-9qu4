@@ -647,6 +647,8 @@ export interface NodeStateRow {
   current_stock: number // EFFECTIVE stock: on-hand + scheduled inbound + initiated transfer-in
   // X-Ray Chunk 1: the 4-leaf decomposition of current_stock (sums to effective_stock) + open_po_qty.
   effective_stock_breakdown?: EffectiveStockTrace
+  // X-Ray Chunk 4: optional-source presence for honest buy-side effective-stock component leaves.
+  sources_present?: SourcePresence
   norm_doh: number
   avg_daily_demand: number
   projected_doh: number

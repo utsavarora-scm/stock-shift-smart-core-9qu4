@@ -17,7 +17,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, Di
 import { ChevronDown, ChevronRight, ChevronsUpDown, ArrowUp, ArrowDown, Download, Calendar, ArrowLeftRight, ShoppingCart, ClipboardList, ShieldAlert, Lock, Check, X, Zap, Layers, GitBranch, ScanSearch } from 'lucide-react'
 import { planAction } from '@/lib/actionPlanner'
 import { REVIEW_FREQUENCY_OPTIONS, DEFAULT_REVIEW_FREQ_DAYS } from '@/lib/metrics'
-import { buildOrderTopupTree, buildPoDecisionTree } from '@/lib/poDecisionNode'
+import { buildRaisePoTree, buildPoDecisionTree } from '@/lib/poDecisionNode'
 import { XRayPanel } from './xray/XRayPanel'
 import type { ActionType, NodePosition } from '@/lib/types'
 import { type GlobalFilters, matchesFilters, fmtCurrency, fmtNum, fmtPct, confidenceClass, BriefView, isLegacyRun, LegacyRunBanner } from './commandCenter'
@@ -315,7 +315,7 @@ export default function ActionCenterSection({ run, nodeStates, recommendations, 
                       <p className="text-xs"><span className="font-medium">Recommended:</span> {a.rationale}</p>
                       {rec?.decision_brief ? <BriefView brief={rec.decision_brief} /> : <p className="text-xs text-muted-foreground">No transfer DecisionBrief (action is PO/appointment-side).</p>}
                       {a.action === 'raise_po' && (
-                        <XRayPanel tree={buildOrderTopupTree({ input, action: a, nodeId: n.node_id, sku: n.sku })} kind="buy" />
+                        <XRayPanel tree={buildRaisePoTree({ input, action: a, nodeId: n.node_id, sku: n.sku, effective: n.effective_stock_breakdown, sourcesPresent: n.sources_present })} kind="buy" />
                       )}
                       {a.action === 'transfer' && rec?.decision_brief && (
                         <XRayPanel tree={buildPoDecisionTree({ rec })} kind="transfer" />

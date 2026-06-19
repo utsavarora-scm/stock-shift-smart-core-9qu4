@@ -3,7 +3,7 @@
 /**
  * Step 5A — generic, read-only X-Ray drill-down panel over a ValueNode tree (X-Ray Vision §8).
  *
- * ONE panel, mounted on BOTH wedge surfaces (transfer rec + Action Center order_topup). It renders:
+ * ONE panel, mounted on BOTH wedge surfaces (transfer rec + Action Center raise_po). It renders:
  * the root number (read from node.value via xrayFormat — NEVER recomputed here), its formula, the
  * recursive drill from inputs[] down to raw leaves, each leaf's provenance + trust as passive flags, the
  * counterfactual, and (transfer) the alternatives. Plus a grounded chat that answers ONLY from the tree.

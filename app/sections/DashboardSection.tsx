@@ -229,7 +229,7 @@ export default function DashboardSection({
       }
       const { recommendations: top50, exceptions: localExceptions } = rebalance(effectiveInputs, { stockBreakdown, sourcesPresent })
       // Fulfillment simulation + NodeState snapshot on post-pipeline effective stock (PRD §4.5).
-      const { fulfillment, nodeStates } = computeFulfillment(effectiveInputs, planning, top50, stockBreakdown)
+      const { fulfillment, nodeStates } = computeFulfillment(effectiveInputs, planning, top50, stockBreakdown, sourcesPresent)
       // Post-hoc outcomes from realized demand (PRD §7.2/§8.1) — only when actuals.csv was uploaded.
       const hasActuals = planning.actuals.length > 0
       // Sales fulfillment uses the ORIGINAL on-hand snapshot (pre-pipeline) vs realized demand.

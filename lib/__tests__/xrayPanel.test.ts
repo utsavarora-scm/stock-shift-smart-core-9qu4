@@ -1,5 +1,5 @@
 import { nodeValue, formatNodeValue, formatProvenance } from '../xrayFormat'
-import { buildPoDecisionTree, buildOrderTopupTree } from '../poDecisionNode'
+import { buildPoDecisionTree, buildRaisePoTree } from '../poDecisionNode'
 import { planAction, type ActionInput } from '../actionPlanner'
 import { leafNode } from '../valueNode'
 import type { InputProvenance, ValueNode } from '../types'
@@ -68,7 +68,7 @@ describe('root.value === the engine number (invariant 1)', () => {
   it('buy-side tree root === action.qty', () => {
     const action = planAction(buyInput)
     expect(action.action).toBe('raise_po')
-    const tree = buildOrderTopupTree({ input: buyInput, action, nodeId: 'LKO', sku: 'SKU-1' })
+    const tree = buildRaisePoTree({ input: buyInput, action, nodeId: 'LKO', sku: 'SKU-1' })
     expect(nodeValue(tree.root)).toBe(action.qty)
   })
 })
@@ -88,7 +88,7 @@ describe('full drill-down resolves (the recursion the panel performs)', () => {
 
   it('every input ref resolves in the buy-side tree (incl. the S sub-node)', () => {
     const action = planAction(buyInput)
-    assertResolvable(buildOrderTopupTree({ input: buyInput, action, nodeId: 'LKO', sku: 'SKU-1' }).nodes)
+    assertResolvable(buildRaisePoTree({ input: buyInput, action, nodeId: 'LKO', sku: 'SKU-1' }).nodes)
   })
 })
 

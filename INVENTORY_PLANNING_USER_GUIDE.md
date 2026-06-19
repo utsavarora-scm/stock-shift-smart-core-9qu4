@@ -1582,19 +1582,19 @@ This priority protects against bad inputs such as safety stock greater than norm
 
 ### Order-up-to level
 
-Used for PO review and top-up quantities:
+Used for the Raise PO quantity:
 
-`S = (norm_days + review_freq_days) x average_daily_demand`
+`order_up_to_level = (norm_days + review_freq_days) x average_daily_demand`
 
-The code caps `S` at the excess ceiling:
+The code caps it at the excess ceiling:
 
-`S <= 2 x norm_units`
+`order_up_to_level <= 2 x norm_units`
 
-### Top-up quantity
+### Raise PO quantity
 
-`top_up_qty = max(0, S - effective_stock - open_PO_qty)`
+`raise_po_qty = max(0, order_up_to_level - effective_stock - open_po_qty)`
 
-Open POs are deducted so the tool does not recommend buying what is already on order.
+Open POs (status `open`) are deducted so the tool does not recommend buying what is already on order. Confirmed inbound (status `scheduled`/`in_transit`) is already inside `effective_stock`, so a PO is never counted twice.
 
 ### National sufficiency
 
@@ -1711,9 +1711,8 @@ Inputs include:
 |---|---|
 | `schedule_appointment` | An open PO exists and would cover norm. Schedule it. |
 | `transfer` | Move stock from another node. |
-| `order_topup` | Raise a PO to replenish. |
+| `raise_po` | Raise a PO toward the order-up-to level (unifies the former order_topup and po_review). |
 | `bridge_transfer_plus_po` | Transfer enough to cover the vendor lead-time gap and also raise/schedule PO. |
-| `po_review` | Healthy but below periodic review order-up-to level. Optional top-up. |
 | `redeploy` | Move excess to reachable need. |
 | `liquidate` | No network demand exists for the excess. |
 | `none` | No action needed or handled elsewhere. |
@@ -1738,13 +1737,13 @@ If band is `below_norm`, the tool uses this waterfall:
 1. If open PO exists and effective stock plus open PO covers norm -> `schedule_appointment`.
 2. Else if national stock is sufficient and transfer is economical -> `transfer`.
 3. Else if buying is needed but transfer is faster than vendor lead time -> `bridge_transfer_plus_po`.
-4. Else -> `order_topup`.
+4. Else -> `raise_po`.
 
 ### Healthy
 
 If band is `healthy` but stock is below the order-up-to level:
 
-- action = `po_review`
+- action = `raise_po`
 - severity = low
 - auto-eligible = true
 

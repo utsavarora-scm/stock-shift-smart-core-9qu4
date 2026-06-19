@@ -18,6 +18,7 @@ import { ChevronDown, ChevronRight, ChevronsUpDown, ArrowUp, ArrowDown, Download
 import { planAction } from '@/lib/actionPlanner'
 import { REVIEW_FREQUENCY_OPTIONS, DEFAULT_REVIEW_FREQ_DAYS } from '@/lib/metrics'
 import { buildRaisePoTree, buildPoDecisionTree } from '@/lib/poDecisionNode'
+import { recomputeRaisePo } from '@/lib/recompute'
 import { XRayPanel } from './xray/XRayPanel'
 import type { ActionType, NodePosition } from '@/lib/types'
 import { type GlobalFilters, matchesFilters, fmtCurrency, fmtNum, fmtPct, confidenceClass, BriefView, isLegacyRun, LegacyRunBanner } from './commandCenter'
@@ -315,7 +316,18 @@ export default function ActionCenterSection({ run, nodeStates, recommendations, 
                       <p className="text-xs"><span className="font-medium">Recommended:</span> {a.rationale}</p>
                       {rec?.decision_brief ? <BriefView brief={rec.decision_brief} /> : <p className="text-xs text-muted-foreground">No transfer DecisionBrief (action is PO/appointment-side).</p>}
                       {a.action === 'raise_po' && (
-                        <XRayPanel tree={buildRaisePoTree({ input, action: a, nodeId: n.node_id, sku: n.sku, effective: n.effective_stock_breakdown, sourcesPresent: n.sources_present })} kind="buy" />
+                        <XRayPanel
+                          tree={buildRaisePoTree({ input, action: a, nodeId: n.node_id, sku: n.sku, effective: n.effective_stock_breakdown, sourcesPresent: n.sources_present })}
+                          kind="buy"
+                          audit={{
+                            run_id: run?._id || '',
+                            recommendation_id: `${n.node_id}@${n.sku}:raise_po`,
+                            sku: n.sku,
+                            node: n.node_id,
+                            system_value: a.qty,
+                            recompute: (corr) => recomputeRaisePo(input, corr),
+                          }}
+                        />
                       )}
                       {a.action === 'transfer' && rec?.decision_brief && (
                         <XRayPanel tree={buildPoDecisionTree({ rec })} kind="transfer" />

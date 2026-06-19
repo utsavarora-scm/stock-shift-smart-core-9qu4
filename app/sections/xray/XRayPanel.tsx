@@ -13,22 +13,55 @@
  * implying "all clear".
  */
 
-import React, { useState, useRef, useEffect } from 'react'
+import React, { useState, useRef, useEffect, useMemo, useContext } from 'react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import { ScanSearch, ShieldAlert, AlertTriangle, Send, Loader2, MessageSquare, ChevronDown, ChevronRight } from 'lucide-react'
+import { ScanSearch, ShieldAlert, AlertTriangle, Send, Loader2, MessageSquare, ChevronDown, ChevronRight, Check, X, RotateCcw } from 'lucide-react'
 import { callAIAgent } from '@/lib/aiAgent'
 import { formatNodeValue, formatProvenance, isDefaultedInput } from '@/lib/xrayFormat'
-import type { ValueNode } from '@/lib/types'
+import { buildDispositionRecord } from '@/lib/overrideCapture'
+import { isRecomputableLeaf, roleOf, type LeafCorrection } from '@/lib/recompute'
+import { OVERRIDE_REASON_CODES, type OverrideReasonCode } from '@/lib/overrideReasons'
+import type { InputCorrection, ValueNode } from '@/lib/types'
 
 export interface XRayTree {
   root: ValueNode
   nodes: Record<string, ValueNode>
   /** Set by the legacy fallback builders — the panel shows a "regenerate" hint when true. */
   degraded?: boolean
+}
+
+/**
+ * Step 2 — the two-way audit hook. When present, the panel lets a planner correct a leaf, re-runs the
+ * wedge live via `recompute` (STEP 1, the SAME engine formula — never a second derivation), and on a
+ * disposition POSTs a DispositionRecord. system_value is the engine number; recomputed_value is what
+ * recompute() returns for the active corrections.
+ */
+export interface XRayAudit {
+  run_id: string
+  recommendation_id: string
+  sku: string
+  node?: string
+  system_value: number
+  recompute: (corrections: LeafCorrection[]) => number
+}
+
+/** Per-leaf correction draft, shared down the tree so any correctable leaf row can edit it. */
+interface CorrectionState {
+  enabled: boolean
+  kind: 'transfer' | 'buy'
+  draft: Record<string, string>
+  set: (leafId: string, raw: string) => void
+}
+const CorrectionContext = React.createContext<CorrectionState | null>(null)
+
+/** A leaf is correctable when the recompute kernel folds its role AND its id is entity-qualified
+ *  (`${node}@${sku}:role`, the DispositionRecord leaf-id shape) — excludes config constants. */
+function leafCorrectable(ctx: CorrectionState | null, leafId: string): boolean {
+  return !!ctx?.enabled && leafId.includes('@') && isRecomputableLeaf(ctx.kind, leafId)
 }
 
 /** node.confidence as a passive 0–100% trust score, colored by band. */
@@ -60,13 +93,16 @@ function partitionChildren(node: ValueNode, nodes: Record<string, ValueNode>): {
  * (incl. default_used) stay visible. All values come from node.value via formatNodeValue — no math.
  */
 function LeafTable({ leaves }: { leaves: ValueNode[] }) {
+  const ctx = useContext(CorrectionContext)
   if (leaves.length === 0) return null
+  const showCorrect = !!ctx?.enabled
   return (
     <table className="w-full text-[11px] mt-1 mb-1">
       <thead>
         <tr className="text-muted-foreground border-b border-border">
           <th className="text-left font-medium py-1 pr-2">Input</th>
           <th className="text-right font-medium py-1 px-2">Value</th>
+          {showCorrect && <th className="text-right font-medium py-1 px-2">Correct to</th>}
           <th className="text-left font-medium py-1 px-2">Source</th>
           <th className="text-left font-medium py-1 px-2">Freshness</th>
           <th className="text-left font-medium py-1 px-2">Completeness</th>
@@ -76,10 +112,24 @@ function LeafTable({ leaves }: { leaves: ValueNode[] }) {
       <tbody>
         {leaves.map((leaf, i) => {
           const defaulted = isDefaultedInput(leaf)
+          const correctable = leafCorrectable(ctx, leaf.id)
           return (
             <tr key={`${leaf.id}-${i}`} className={`border-b border-border/40 ${defaulted ? 'text-muted-foreground opacity-70' : ''}`}>
               <td className="py-1 pr-2 font-medium">{leaf.label}</td>
               <td className="py-1 px-2 text-right tabular-nums">{formatNodeValue(leaf)}</td>
+              {showCorrect && (
+                <td className="py-1 px-2 text-right">
+                  {correctable ? (
+                    <input
+                      type="number"
+                      value={ctx!.draft[leaf.id] ?? ''}
+                      onChange={e => ctx!.set(leaf.id, e.target.value)}
+                      placeholder="—"
+                      className="w-16 h-5 text-[11px] text-right rounded-sm border border-border bg-background px-1 tabular-nums"
+                    />
+                  ) : <span className="text-muted-foreground">—</span>}
+                </td>
+              )}
               <td className="py-1 px-2 font-mono text-[10px] text-muted-foreground">{formatProvenance(leaf)}</td>
               <td className="py-1 px-2">{leaf.trust.freshness}</td>
               <td className="py-1 px-2">{leaf.trust.completeness}</td>
@@ -203,11 +253,131 @@ function XRayChat({ tree, model }: { tree: XRayTree; model?: string }) {
   )
 }
 
-export function XRayPanel({ tree, kind, model }: { tree: XRayTree; kind: 'transfer' | 'buy'; model?: string }) {
+/**
+ * Step 2 — the two-way audit (§8.3): show the live recomputed wedge (old → new) and log the planner's
+ * disposition + corrections to /api/dispositions. The recomputed number comes from STEP 1's kernel; the
+ * record is assembled by buildDispositionRecord (the validation seam) — this component never recomputes.
+ */
+function TwoWayAudit({ audit, unit, corrections, recomputed, onReset }: {
+  audit: XRayAudit
+  unit?: string
+  corrections: InputCorrection[]
+  recomputed: number | undefined
+  onReset: () => void
+}) {
+  const [reasonCode, setReasonCode] = useState<OverrideReasonCode | ''>('')
+  const [note, setNote] = useState('')
+  const [logged, setLogged] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const hasCorrections = corrections.length > 0
+  const u = (n: number) => unit ? `${n} ${unit}` : `${n}`
+
+  async function log(disposition: 'approved' | 'overridden' | 'dropped') {
+    setBusy(true); setLogged(null)
+    try {
+      const record = buildDispositionRecord({
+        run_id: audit.run_id,
+        recommendation_id: audit.recommendation_id,
+        sku: audit.sku,
+        node: audit.node,
+        system_value: audit.system_value,
+        disposition,
+        override_value: disposition === 'overridden' ? (recomputed ?? audit.system_value) : undefined,
+        reason_code: reasonCode || undefined,
+        note: note.trim() || undefined,
+        input_corrections: hasCorrections ? corrections : undefined,
+        recomputed_value: recomputed,
+      })
+      const res = await fetch('/api/dispositions', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include',
+        body: JSON.stringify(record),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok || data?.success === false) throw new Error(data?.error || `HTTP ${res.status}`)
+      setLogged(`Logged "${disposition}"${hasCorrections ? ` with ${corrections.length} correction${corrections.length > 1 ? 's' : ''}` : ''}.`)
+    } catch (e: any) {
+      setLogged(`Could not log: ${e?.message || 'request failed'}`)
+    } finally { setBusy(false) }
+  }
+
+  return (
+    <div className="border rounded-sm bg-background p-2 space-y-2">
+      <p className="text-[10px] uppercase tracking-wide text-muted-foreground">Two-way audit — correct an input above, then dispose</p>
+      {hasCorrections && recomputed !== undefined && (
+        <div className="flex items-center gap-2 text-xs">
+          <span className="text-muted-foreground">Recomputed:</span>
+          <span className="tabular-nums line-through text-muted-foreground">{u(audit.system_value)}</span>
+          <span className="text-muted-foreground">→</span>
+          <span className="tabular-nums font-semibold">{u(recomputed)}</span>
+          <button onClick={onReset} className="ml-1 inline-flex items-center gap-0.5 text-[10px] text-muted-foreground hover:text-foreground">
+            <RotateCcw className="w-2.5 h-2.5" />reset
+          </button>
+        </div>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        <select
+          value={reasonCode}
+          onChange={e => setReasonCode(e.target.value as OverrideReasonCode | '')}
+          className="h-6 text-[11px] rounded-sm border border-border bg-background px-1"
+        >
+          <option value="">Reason…</option>
+          {Object.values(OVERRIDE_REASON_CODES).map(r => <option key={r.code} value={r.code}>{r.label}</option>)}
+        </select>
+        <Input value={note} onChange={e => setNote(e.target.value)} placeholder="note (optional)" className="h-6 text-[11px] rounded-sm flex-1 min-w-[120px]" />
+      </div>
+      <div className="flex items-center gap-2">
+        <Button size="sm" className="h-6 px-2 rounded-sm text-[11px] bg-emerald-600 hover:bg-emerald-700 text-white" disabled={busy} onClick={() => log('approved')}>
+          <Check className="w-3 h-3 mr-0.5" />Approve
+        </Button>
+        <Button size="sm" variant="outline" className="h-6 px-2 rounded-sm text-[11px]" disabled={busy || !hasCorrections} title={hasCorrections ? 'Override with the recomputed value' : 'Correct an input first'} onClick={() => log('overridden')}>
+          <RotateCcw className="w-3 h-3 mr-0.5" />Override
+        </Button>
+        <Button size="sm" variant="outline" className="h-6 px-2 rounded-sm text-[11px] border-red-300 text-red-600 hover:bg-red-50" disabled={busy || !reasonCode} title={reasonCode ? 'Drop this recommendation' : 'Pick a reason to drop'} onClick={() => log('dropped')}>
+          <X className="w-3 h-3 mr-0.5" />Drop
+        </Button>
+        {busy && <Loader2 className="w-3 h-3 animate-spin text-muted-foreground" />}
+        {logged && <span className="text-[10px] text-muted-foreground">{logged}</span>}
+      </div>
+    </div>
+  )
+}
+
+export function XRayPanel({ tree, kind, model, audit }: { tree: XRayTree; kind: 'transfer' | 'buy'; model?: string; audit?: XRayAudit }) {
   const { root } = tree
   const cf = root.counterfactual?.if_no_action
   const alts = root.alternatives ?? []
   const [bodyOpen, setBodyOpen] = useState(true)   // whole-drawer collapse; root stays a one-line header summary
+  const [draft, setDraft] = useState<Record<string, string>>({})
+
+  // Active corrections = drafted leaves with a finite, changed numeric value. old_value from node.value.
+  const corrections = useMemo<InputCorrection[]>(() => {
+    if (!audit) return []
+    const out: InputCorrection[] = []
+    for (const [leafId, raw] of Object.entries(draft)) {
+      const s = raw.trim()
+      if (s === '') continue
+      const nv = Number(s)
+      if (!Number.isFinite(nv)) continue
+      const leaf = tree.nodes[leafId]
+      if (!leaf || nv === Number(leaf.value)) continue
+      out.push({ leaf_id: leafId, role: roleOf(leafId), old_value: leaf.value, new_value: nv })
+    }
+    return out
+  }, [draft, audit, tree.nodes])
+
+  // Recomputed wedge for the active corrections (STEP 1 kernel) — undefined when nothing changed.
+  const recomputed = useMemo<number | undefined>(() => {
+    if (!audit || corrections.length === 0) return undefined
+    return audit.recompute(corrections.map(c => ({ leaf_id: c.leaf_id, new_value: c.new_value })))
+  }, [audit, corrections])
+
+  const correctionState: CorrectionState = {
+    enabled: !!audit,
+    kind,
+    draft,
+    set: (leafId, raw) => setDraft(d => ({ ...d, [leafId]: raw })),
+  }
+
   return (
     <Card className="border shadow-none rounded-sm bg-muted/20">
       <CardHeader className="pb-2 flex flex-row items-center justify-between">
@@ -221,6 +391,7 @@ export function XRayPanel({ tree, kind, model }: { tree: XRayTree; kind: 'transf
         <TrustScore confidence={root.trust.confidence} />
       </CardHeader>
       {bodyOpen && (
+      <CorrectionContext.Provider value={correctionState}>
       <CardContent className="space-y-3 text-xs">
         {tree.degraded && (
           <p className="text-[10px] text-muted-foreground italic">
@@ -242,6 +413,10 @@ export function XRayPanel({ tree, kind, model }: { tree: XRayTree; kind: 'transf
         <p className="text-[10px] text-muted-foreground flex items-center gap-1">
           <AlertTriangle className="w-3 h-3" />Anomaly checks (fat-finger / censored demand) arrive in 5B — not yet evaluated.
         </p>
+
+        {audit && (
+          <TwoWayAudit audit={audit} unit={root.unit} corrections={corrections} recomputed={recomputed} onReset={() => setDraft({})} />
+        )}
 
         {cf && (
           <div className="border rounded-sm bg-background p-2">
@@ -279,6 +454,7 @@ export function XRayPanel({ tree, kind, model }: { tree: XRayTree; kind: 'transf
 
         <XRayChat tree={tree} model={model} />
       </CardContent>
+      </CorrectionContext.Provider>
       )}
     </Card>
   )

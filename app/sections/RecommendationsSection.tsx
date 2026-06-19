@@ -15,6 +15,7 @@ import { Loader2, ChevronDown, ChevronUp, ArrowRight, AlertTriangle, Search, Che
 import { callAIAgent } from '@/lib/aiAgent'
 import { explainSensitivity, type SensitivityExplanation } from '@/lib/agenticHelpers'
 import { buildPoDecisionTree } from '@/lib/poDecisionNode'
+import { recomputeTransferWedge } from '@/lib/recompute'
 import { XRayPanel } from './xray/XRayPanel'
 import type { RecommendationCandidate } from '@/lib/types'
 
@@ -729,7 +730,19 @@ export default function RecommendationsSection({ recommendations, exceptions, ru
                                 </div>
                               )}
                               {(rec as any).decision_brief && (
-                                <XRayPanel tree={buildPoDecisionTree({ rec: rec as any })} kind="transfer" model={model} />
+                                <XRayPanel
+                                  tree={buildPoDecisionTree({ rec: rec as any })}
+                                  kind="transfer"
+                                  model={model}
+                                  audit={{
+                                    run_id: (rec as any).run_id || runId || '',
+                                    recommendation_id: (rec as any)._id || '',
+                                    sku: rec.sku,
+                                    node: rec.dest_node,
+                                    system_value: rec.transfer_qty,
+                                    recompute: (corr) => recomputeTransferWedge(rec as any, corr),
+                                  }}
+                                />
                               )}
                               <div className="flex flex-wrap items-center gap-2">
                                 {!readOnly && rec.status === 'pending' && (

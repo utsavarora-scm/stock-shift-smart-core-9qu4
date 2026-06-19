@@ -3,6 +3,7 @@ import type {
   RejectionReason, TransferType, StockBreakdown, EffectiveStockTrace, EngineTrace, SourcePresence,
 } from './types'
 import { resolveCoords } from './cityCoords'
+import { clampTransferQty, transferShortfallQty } from './metrics'
 
 export interface RebalanceOptions {
   topN?: number
@@ -161,7 +162,7 @@ export function rebalance(inputs: ParsedInputs, options?: RebalanceOptions): Reb
       const projectedInv = stock - (daily * minLt)
       const projectedDoh = projectedInv / daily
       if (projectedDoh < normDoh) {
-        const shortfallQty = Math.ceil((normDoh - projectedDoh) * daily)
+        const shortfallQty = transferShortfallQty(normDoh, projectedDoh, daily)
         shortfalls.push({ node_id: nodeId, sku, projected_doh: projectedDoh, norm_doh: normDoh, shortfall_qty: shortfallQty, avg_daily: daily, current_stock: stock, lead_time: minLt })
       }
     })
@@ -268,7 +269,7 @@ export function rebalance(inputs: ParsedInputs, options?: RebalanceOptions): Reb
         }
       })
 
-    const transferQty = Math.max(opts.minTransferQty, Math.min(sf.shortfall_qty, winner.surplus))
+    const transferQty = clampTransferQty(opts.minTransferQty, sf.shortfall_qty, winner.surplus)
     const srcKey = `${winner.node_id}__${sf.sku}`
     const srcStock = stockMap[srcKey] ?? 0
     const srcDaily = avgDemand[srcKey] ?? 1

@@ -151,6 +151,25 @@ export function topUpQty(orderUpTo: number, effectiveStock: number, openPoQty: n
   return Math.max(0, Math.round(orderUpTo - effectiveStock - openPoQty))
 }
 
+/**
+ * Transfer-side shortfall in units = ceil((norm_doh − projected_doh) × avg_daily). The SINGLE
+ * definition of the rebalancer's shortfall (distinct from the buy-side shortfallQty above, which is
+ * max(0, norm_units − stock)). Reused by the rebalancer and the X-Ray recompute so neither re-derives it.
+ */
+export function transferShortfallQty(normDoh: number, projectedDoh: number, avgDaily: number): number {
+  return Math.ceil((normDoh - projectedDoh) * avgDaily)
+}
+
+/**
+ * The transfer-quantity clamp: at least the min-transfer floor, capped at the smaller of the
+ * destination shortfall and the source surplus. This is the EXACT clamp the rebalancer applies to
+ * produce transfer_qty — defined once here and reused by the X-Ray recompute path so the recomputed
+ * wedge can never drift from the engine number (never a parallel formula).
+ */
+export function clampTransferQty(minTransferQty: number, shortfallQty: number, sourceSurplus: number): number {
+  return Math.max(minTransferQty, Math.min(shortfallQty, sourceSurplus))
+}
+
 /** Is the network holding enough of this SKU that buying more would just tie up working capital? */
 export function nationalSufficient(nationalEffectiveStock: number, nationalNormUnits: number): boolean {
   if (nationalNormUnits <= 0) return nationalEffectiveStock > 0

@@ -416,7 +416,7 @@ export function XRayPanel({ tree, kind, model, audit }: { tree: XRayTree; kind: 
 
         {cf && (
           <div className="border rounded-sm bg-background p-2">
-            <p className="text-[10px] uppercase tracking-wide text-muted-foreground mb-0.5">If you don't act</p>
+            <p className="text-[10px] uppercase tracking-wide text-muted-foreground mb-0.5">If you don&apos;t act</p>
             <p className="leading-relaxed">{cf.description}</p>
             {cf.severity && <Badge variant="outline" className="mt-1 text-[9px] rounded-sm">severity: {cf.severity}</Badge>}
           </div>

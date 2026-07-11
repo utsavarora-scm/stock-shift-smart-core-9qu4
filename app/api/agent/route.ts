@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import OpenAI from 'openai'
 import parseLLMJson from '@/lib/jsonParser'
+import { resolveAgentModel } from '@/lib/agentModels'
 
 const openai = new OpenAI({
   apiKey: process.env.MOONSHOT_API_KEY || '',
@@ -255,6 +256,7 @@ export async function POST(request: NextRequest) {
 
     const body = await request.json()
     const { message, agent_id, model, replicate } = body
+    const selectedModel = resolveAgentModel(model)
 
     if (!message) {
       return NextResponse.json(
@@ -280,7 +282,7 @@ export async function POST(request: NextRequest) {
       REASONING_SYSTEM_PROMPT
 
     const response = await openai.chat.completions.create({
-      model: model || 'anthropic/claude-3.5-haiku',
+      model: selectedModel,
       max_tokens: 2048,
       temperature: 0.3,
       messages: [
@@ -315,7 +317,7 @@ export async function POST(request: NextRequest) {
     if (replicate) {
       try {
         const second = await openai.chat.completions.create({
-          model: model || 'anthropic/claude-3.5-haiku',
+          model: selectedModel,
           max_tokens: 2048,
           temperature: 0.3,
           messages: [

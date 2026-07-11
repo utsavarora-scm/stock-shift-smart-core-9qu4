@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react'
 // Auth removed for v1 - app is open access
 import { callAIAgent } from '@/lib/aiAgent'
+import { AGENT_MODEL_OPTIONS, DEFAULT_AGENT_MODEL } from '@/lib/agentModels'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Switch } from '@/components/ui/switch'
@@ -134,7 +135,7 @@ export default function Page() {
   const [generating, setGenerating] = useState(false)
   const [genError, setGenError] = useState('')
   const [genProgress, setGenProgress] = useState('')
-  const [model, setModel] = useState('anthropic/claude-3.5-haiku')
+  const [model, setModel] = useState(DEFAULT_AGENT_MODEL)
 
   const loadRuns = useCallback(async (): Promise<any[]> => {
     setRunsLoading(true)
@@ -525,9 +526,9 @@ export default function Page() {
                         <SelectValue placeholder="Select model" />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="anthropic/claude-3.5-haiku">Claude 3.5 Haiku (fast)</SelectItem>
-                        <SelectItem value="moonshotai/kimi-k2.6">Kimi K2.6 (capable)</SelectItem>
-                        <SelectItem value="openai/gpt-4o-mini">GPT-4o Mini (cheap)</SelectItem>
+                        {AGENT_MODEL_OPTIONS.map(option => (
+                          <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+                        ))}
                       </SelectContent>
                     </Select>
                     <Separator orientation="vertical" className="h-5" />
@@ -543,7 +544,7 @@ export default function Page() {
                     <BriefingSection run={currentRun} prevRun={prevRun} runs={runs} recommendations={recommendations} exceptions={exceptions} nodeStates={nodeStates} filters={EMPTY_FILTERS} onNavigate={setScreen} />
                   )}
                   {screen === 'actions' && (
-                    <ActionCenterSection run={currentRun} nodeStates={nodeStates} recommendations={recommendations} filters={filters} onNavigate={setScreen} />
+                    <ActionCenterSection run={currentRun} nodeStates={nodeStates} recommendations={recommendations} filters={filters} onNavigate={setScreen} model={model} />
                   )}
                   {screen === 'excess' && (
                     <ExcessRadarSection run={currentRun} nodeStates={nodeStates} filters={filters} onNavigate={setScreen} />

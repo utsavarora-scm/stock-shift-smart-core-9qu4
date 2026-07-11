@@ -47,7 +47,7 @@ The rebalancing engine is a **client-side algorithm**, not an agent. The two "ag
 [app/api/agent/route.ts](app/api/agent/route.ts) is **not** a Lyzr proxy. It is a thin OpenAI-SDK call to OpenRouter:
 
 - `agent_id` is a string switch — `"recommendation-reasoning"` vs `"exception-analysis"` — that selects one of two **hardcoded system prompts** in this file (`REASONING_SYSTEM_PROMPT`, `EXCEPTION_SYSTEM_PROMPT`).
-- `model` is forwarded to OpenRouter (UI offers `anthropic/claude-3.5-haiku`, `moonshotai/kimi-k2.6`, `openai/gpt-4o-mini`).
+- `model` is forwarded to OpenRouter (UI offers `openai/gpt-4o-mini`, `anthropic/claude-haiku-4.5`, `moonshotai/kimi-k2.7-code`). Legacy `anthropic/claude-3.5-haiku` requests are aliased server-side to `anthropic/claude-haiku-4.5`.
 - The raw text is run through [lib/jsonParser.ts](lib/jsonParser.ts) (`parseLLMJson`), then `normalizeResponse()` shapes it into `{ status, result, message, metadata }` so callers see the same envelope regardless of which model they used.
 - **To change agent behavior, edit the system prompts in this route, not the response schemas.** The `response_schemas/*.json` files are documentation only — they are not loaded at runtime.
 

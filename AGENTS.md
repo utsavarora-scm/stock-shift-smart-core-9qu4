@@ -260,7 +260,7 @@ The running app uses the App Router.
 `app/api/agent/route.ts` is a thin OpenAI-SDK call to OpenRouter:
 
 - `agent_id` is a string switch — `"recommendation-reasoning"`, `"exception-analysis"`, `"why-not-source"`, `"recs-chat"` — that selects one of four hardcoded system prompts in this file.
-- `model` is forwarded to OpenRouter. The UI offers `anthropic/claude-3.5-haiku`, `moonshotai/kimi-k2.6`, and `openai/gpt-4o-mini`.
+- `model` is forwarded to OpenRouter. The UI offers `openai/gpt-4o-mini`, `anthropic/claude-haiku-4.5`, and `moonshotai/kimi-k2.7-code`. Legacy `anthropic/claude-3.5-haiku` requests are aliased server-side to `anthropic/claude-haiku-4.5`.
 - The raw text is run through `lib/jsonParser.ts` (`parseLLMJson`), then `normalizeResponse()` shapes it into `{ status, result, message, metadata }`.
 - The client always reads `result?.response?.result?.recommendations` or `result?.response?.result?.exceptions`. Preserve those keys if you change a prompt.
 - Optional `replicate: true` body flag runs a second LLM call and checks numeric stability of the reasoning (PRD §7.6).

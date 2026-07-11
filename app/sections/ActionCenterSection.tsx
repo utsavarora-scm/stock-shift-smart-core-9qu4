@@ -8,7 +8,7 @@
  * The deterministic agent (lib/actionPlanner) recommends one action per SKU-node; auto-execute deferred.
  */
 
-import React, { useMemo, useState } from 'react'
+import React, { useCallback, useMemo, useState } from 'react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -30,6 +30,7 @@ interface ActionCenterProps {
   recommendations: any[]
   filters: GlobalFilters
   onNavigate: (screen: string) => void
+  model?: string
 }
 
 type Mode = 'autopilot' | 'critical' | 'analyse'
@@ -66,7 +67,7 @@ const BAND: Record<string, { label: string; badge: string; bar: string }> = {
 const SEV = (s: string) => ({ critical: 0, high: 1, medium: 2, low: 3 }[s] ?? 4)
 const BAND_RANK = (p: string) => ({ below_ss: 0, below_norm: 1, healthy: 2 }[p] ?? 3)
 
-export default function ActionCenterSection({ run, nodeStates, recommendations, filters, onNavigate }: ActionCenterProps) {
+export default function ActionCenterSection({ run, nodeStates, recommendations, filters, onNavigate, model }: ActionCenterProps) {
   const [reviewFreq, setReviewFreq] = useState(DEFAULT_REVIEW_FREQ_DAYS)
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [selected, setSelected] = useState<Set<string>>(new Set())
@@ -87,7 +88,7 @@ export default function ActionCenterSection({ run, nodeStates, recommendations, 
     return m
   }, [recommendations])
 
-  const statusOf = (id: string): Status => approved.has(id) ? 'approved' : dropped.has(id) ? 'dropped' : staged.has(id) ? 'staged' : 'pending'
+  const statusOf = useCallback((id: string): Status => approved.has(id) ? 'approved' : dropped.has(id) ? 'dropped' : staged.has(id) ? 'staged' : 'pending', [approved, dropped, staged])
 
   // All actionable rows with live-recomputed action.
   const allRows = useMemo(() => nodeStates
@@ -116,8 +117,8 @@ export default function ActionCenterSection({ run, nodeStates, recommendations, 
     })
     .filter(r => r.a.action !== 'none'), [nodeStates, recByKey, filters, reviewFreq])
 
-  const autopilotScope = (r: any) => r.a.autoEligible && !r.a.requiresApproval && (r.conf === undefined || r.conf >= 0.5)
-  const criticalScope = (r: any) => r.a.requiresApproval
+  const autopilotScope = useCallback((r: any) => r.a.autoEligible && !r.a.requiresApproval && (r.conf === undefined || r.conf >= 0.5), [])
+  const criticalScope = useCallback((r: any) => r.a.requiresApproval, [])
 
   // Apply smart filters + sort for the main table.
   const rows = useMemo(() => {
@@ -136,13 +137,13 @@ export default function ActionCenterSection({ run, nodeStates, recommendations, 
       return sort.dir === 'asc' ? cmp : -cmp
     })
     return sorted
-  }, [allRows, fBand, fAction, fStatus, sort, approved, dropped, staged])
+  }, [allRows, fBand, fAction, fStatus, sort, statusOf])
 
   const counts = useMemo(() => {
     let critical = 0, replenish = 0, autopilot = 0
     allRows.forEach(r => { if (r.a.requiresApproval) critical++; else if (r.n.position === 'below_norm') replenish++; if (autopilotScope(r)) autopilot++ })
     return { critical, replenish, autopilot }
-  }, [allRows])
+  }, [allRows, autopilotScope])
 
   const actionTypesPresent = useMemo(() => Array.from(new Set(allRows.map(r => r.a.action))) as ActionType[], [allRows])
 
@@ -321,6 +322,7 @@ export default function ActionCenterSection({ run, nodeStates, recommendations, 
                         <XRayPanel
                           tree={buildRaisePoTree({ input, action: a, nodeId: n.node_id, sku: n.sku, effective: n.effective_stock_breakdown, sourcesPresent: n.sources_present, destAnomalyFlags: n.anomaly_flags })}
                           kind="buy"
+                          model={model}
                           audit={{
                             run_id: run?._id || '',
                             recommendation_id: `${n.node_id}@${n.sku}:raise_po`,
@@ -332,7 +334,7 @@ export default function ActionCenterSection({ run, nodeStates, recommendations, 
                         />
                       )}
                       {a.action === 'transfer' && rec?.decision_brief && (
-                        <XRayPanel tree={buildPoDecisionTree({ rec, destAnomalyFlags: rec.anomaly_flags })} kind="transfer" />
+                        <XRayPanel tree={buildPoDecisionTree({ rec, destAnomalyFlags: rec.anomaly_flags })} kind="transfer" model={model} />
                       )}
                     </td></tr>}
                   </React.Fragment>
